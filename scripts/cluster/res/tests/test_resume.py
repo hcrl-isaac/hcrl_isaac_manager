@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -319,34 +320,52 @@ class OwnCardTest(StateTest):
         self.assertEqual([c[c.index("--on") + 1] for c in launched], ["c103-020:107936:1", "c102-007:105901:2"])
         self.assertIsNotNone(new)
 
-    def test_only_a_free_unleased_card_of_the_holders_own_other_hold_is_picked(self) -> None:
-        p = mock.patch.object(resume.ls, "STORE", self.d / "leases.json")
+    def lookup(self, cards: list[Card], reserve: list[tuple[str, str]] = ()) -> dict[str, str]:
+        """free_own_card per holder over a store with Kick's hold 107936, Other's 109498, the shared 109499."""
+        p = mock.patch.object(resume.ls, "STORE", Path(tempfile.mkdtemp(dir=self.d)) / "leases.json")
         p.start()
         self.addCleanup(p.stop)
-        with resume.ls.locked_store() as store:
+        with resume.ls.locked_state() as (store, reservations):
             for lid, key, card, holder, job in [  # keyed by the card's uuid, as res.claim records them
                 ("a1", "GPU-c103-020-0", "c103-020:0 (job 107936)", "Kick", "107936"),  # Kick's running hold
-                ("b1", "GPU-c128-013-0", "c128-013:0 (job 109499)", "Other", "109499"),  # another session's hold
+                ("b1", "GPU-c128-012-0", "c128-012:0 (job 109498)", "Other", "109498"),  # Other's hold
+                ("a3", "GPU-c128-013-0", "c128-013:0 (job 109499)", "Kick", "109499"),  # a hold both lease on
+                ("b2", "GPU-c128-013-1", "c128-013:1 (job 109499)", "Other", "109499"),
                 ("a2", "GPU-c101-001-2", "c101-001:2 (job 100)", "Kick", "100"),  # the cut hold itself
             ]:
                 store.append(resume.ls.Lease(lid, key, card, "horizon (horizon)", holder, job=job))
-
-        def card(host: str, gpu: int, job: str, state: str = "free") -> Card:
-            return Card("horizon", host, gpu, "GH200", 0, 97000, 0, state=state, job=job, uuid=f"GPU-{host}-{gpu}")
-
-        cards = [
-            card("c103-020", 0, "107936"),  # leased by Kick's own run
-            card("c128-013", 1, "109499"),  # free, but on Other's hold
-            card("c101-001", 3, "100"),  # free, but on the cut hold
-            card("c103-020", 1, "107936", state="busy"),
-            card("c103-020", 2, "107936"),  # the one
-        ]
+            for rid, (holder, key) in enumerate(reserve):
+                reservations.append(resume.ls.Reservation(f"r{rid}", holder, keys=key, expires=time.time() + 3600))
         with (
             mock.patch.object(resume.res, "load_pools", lambda: [POOL]),
             mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
         ):
-            self.assertEqual(resume.free_own_card(_stage().t, "Kick"), "c103-020:107936:2")
-            self.assertEqual(resume.free_own_card(_stage().t, "Nobody"), "")
+            return {h: resume.free_own_card(_stage().t, h) for h in ("Kick", "Other", "Nobody")}
+
+    @staticmethod
+    def card(host: str, gpu: int, job: str, state: str = "free") -> Card:
+        return Card("horizon", host, gpu, "GH200", 0, 97000, 0, state=state, job=job, uuid=f"GPU-{host}-{gpu}")
+
+    def test_only_a_free_unleased_card_of_the_holders_own_other_hold_is_picked(self) -> None:
+        card = self.card
+        cards = [
+            card("c103-020", 0, "107936"),  # leased by Kick's own run
+            card("c128-012", 1, "109498"),  # free, on Other's hold
+            card("c101-001", 3, "100"),  # free, but on the cut hold
+            card("c103-020", 1, "107936", state="busy"),
+            card("c103-020", 2, "107936"),  # the one
+        ]
+        found = self.lookup(cards)
+        self.assertEqual(found, {"Kick": "c103-020:107936:2", "Other": "c128-012:109498:1", "Nobody": ""})
+
+    def test_a_free_card_on_a_hold_two_sessions_lease_on_is_never_taken(self) -> None:
+        found = self.lookup([self.card("c128-013", 2, "109499"), self.card("c128-013", 3, "109499")])
+        self.assertEqual(found, {"Kick": "", "Other": "", "Nobody": ""})
+
+    def test_a_card_reserved_for_another_holder_is_skipped_and_ones_own_reservation_is_not(self) -> None:
+        cards = [self.card("c103-020", 2, "107936")]
+        self.assertEqual(self.lookup(cards, [("Other", "GPU-c103-020-2")])["Kick"], "")
+        self.assertEqual(self.lookup(cards, [("Kick", "GPU-c103-020-2")])["Kick"], "c103-020:107936:2")
 
 
 class ClaimTest(StateTest):

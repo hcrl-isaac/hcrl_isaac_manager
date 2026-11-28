@@ -193,23 +193,30 @@ def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
 
 
 def free_own_card(t: ev.Target, holder: str) -> str:
-    """``node:job:gpu`` of a free, unleased card on another running hold of ``holder``'s on ``t``'s cluster, or "".
+    """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
 
-    A hold is ``holder``'s when it leases a card on it: another session's hold is its plan, never taken here.
+    A hold is ``holder``'s only when every lease on it is: a hold another session also leases on is shared, and
+    its free cards may be that session's plan.
     """
     pools = [p for p in res.load_pools() if p.name == t.pool]
     if not pools:
         return ""
-    with ls.locked_store() as store:
-        leases = list(store)
-    mine = {x.job for x in leases if x.holder == holder and x.job and res.pool_for_label(x.report, pools)}
-    mine.discard(t.job)
+    with ls.locked_state() as (store, reserved):
+        leases, reservations = list(store), list(reserved)
+    holders: dict[str, set[str]] = {}
+    for x in leases:
+        if x.job and res.pool_for_label(x.report, pools):
+            holders.setdefault(x.job, set()).add(x.holder)
+    mine = {job for job, who in holders.items() if who == {holder} and job != t.job}
     taken = ls.by_card(leases)
     for r in res.probe_all(pools):
         if r.error:
             continue
         for c in r.cards:
-            if c.job in mine and c.state == "free" and not c.unusable and ls.card_key(c) not in taken:
+            key = ls.card_key(c)
+            if c.job not in mine or c.state != "free" or c.unusable or key in taken:
+                continue
+            if (claim := ls.covering(reservations, key, r.pool)) is None or claim.holder == holder:
                 return f"{c.host}:{c.job}:{c.index}"
     return ""
 
