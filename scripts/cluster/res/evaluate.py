@@ -34,6 +34,7 @@ from types import ModuleType
 import checkpoints as ck
 import follow
 import leases as ls
+import physics_guard
 from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
 from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state
 from sshslot import SSH
@@ -839,7 +840,8 @@ def runner_script(
     q = shlex.quote
     # a CPU run: on its cores only, below the GPU jobs' feeder threads
     nice = f"taskset -c {q(t.cores)} nice -n 10 " if t.cores else ""
-    launch = f'export PATH="${{py%/*}}:$PATH"; {nice}"$@"' if command else f'{nice}"$py" {q(script)} "$@"'
+    guard = f"-c {q(physics_guard.CODE)} " if physics_guard.guards(script) else ""
+    launch = f'export PATH="${{py%/*}}:$PATH"; {nice}"$@"' if command else f'{nice}"$py" {guard}{q(script)} "$@"'
     cache = f"{t.scratch}/res-eval/cache/{t.host}-gpu{t.gpu}"  # one lease per card, so per-card caches never race
     # CUDA numbers cards fastest first by default; nvidia-smi, and so the probe's index, in PCI order
     pin = "export CUDA_DEVICE_ORDER=PCI_BUS_ID\n" + (
@@ -1177,7 +1179,9 @@ def slurm_runner_script(
         if ranks > 1
         else ""
     )
-    launch = '"$@"' if command else f'{q(python)} {dist}{q(script)} "$@"'
+    # torchrun starts the script itself, so a multi-rank run goes unguarded
+    guard = f"-c {q(physics_guard.CODE)} " if physics_guard.guards(script) and not dist else ""
+    launch = '"$@"' if command else f'{q(python)} {dist}{guard}{q(script)} "$@"'
     s = {k: q(f"{stage}/{k}") for k in ("log", "env", "status", "stop", "heartbeat", "MANIFEST")}
     joined = q(":".join(pythonpath))
     extra_path = f'export PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}"{joined}\n' if pythonpath else ""
