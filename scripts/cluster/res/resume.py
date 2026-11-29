@@ -192,6 +192,40 @@ def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
         return found[1]
 
 
+def free_own_card(t: ev.Target, holder: str) -> str:
+    """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
+
+    A hold is ``holder``'s only when every lease on it is: a hold another session also leases on is shared, and
+    its free cards may be that session's plan.
+    """
+    pools = [p for p in res.load_pools() if p.name == t.pool]
+    if not pools:
+        return ""
+    with ls.locked_state() as (store, reserved):
+        leases, reservations = list(store), list(reserved)
+    holders: dict[str, set[str]] = {}
+    for x in leases:
+        if x.job and res.pool_for_label(x.report, pools):
+            holders.setdefault(x.job, set()).add(x.holder)
+    mine = {job for job, who in holders.items() if who == {holder} and job != t.job}
+    taken = ls.by_card(leases)
+    for r in res.probe_all(pools):
+        if r.error:
+            continue
+        for c in r.cards:
+            key = ls.card_key(c)
+            if c.job not in mine or c.state != "free" or c.unusable or key in taken:
+                continue
+            if (claim := ls.covering(reservations, key, r.pool)) is None or claim.holder == holder:
+                return f"{c.host}:{c.job}:{c.index}"
+    return ""
+
+
+def _resumed(stage_dir: str) -> bool:
+    with _locked() as table:
+        return stage_dir in table["resumed"]
+
+
 def forget(cut_job: str) -> None:
     """Drop the cut job's replacement record, so the next resume of its runs queues a fresh hold."""
     with _locked() as table:
@@ -279,6 +313,13 @@ def _resume(
     ckpt: int,
 ) -> ev.Stage | None:
     opts = launch[0]
+    gpus = int(move.launch_value(opts, "--gpus") or 1)
+    if gpus == 1 and (card := free_own_card(stage.t, holder)):  # a card free now beats a hold that may queue
+        print(f"[resume] {label}: resuming on free card {card} of a running hold of {holder}'s", file=sys.stderr)
+        new = _pinned(stage, holder, label, rec, done, launch, state, ckpt, card.split(":")[1], card, gpus, False)
+        if new is not None or _resumed(stage.dir):
+            return new
+        print(f"[resume] {label}: falling back to a replacement hold", file=sys.stderr)
     new_job = replacement(stage.t, rec, holder)
     try:
         node = wait_running(stage.t, new_job, holder)
@@ -293,11 +334,28 @@ def _resume(
         print(f"[resume] {label}: not resumed: stopped on purpose while hold {new_job} queued", file=sys.stderr)
         event(kind="resume_refused", label=label, holder=holder, new_job=new_job, why="stopped while its hold queued")
         return None
-    gpus = int(move.launch_value(opts, "--gpus") or 1)
     on = f"{node}:{new_job}" if gpus > 1 else f"{node}:{new_job}:{stage.t.gpu}"
+    return _pinned(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, True)
+
+
+def _pinned(
+    stage: ev.Stage,
+    holder: str,
+    label: str,
+    rec: dict[str, str],
+    done: int,
+    launch: tuple[list[str], str, list[str]],
+    state: tuple[str, int, int],
+    ckpt: int,
+    new_job: str,
+    on: str,
+    gpus: int,
+    own_hold: bool,
+) -> ev.Stage | None:
+    """Relaunch from the run's recorded code, pinned for the relaunch and its recorder."""
     wt, made = move.pin_code(stage, f"resume-{stage.t.job}-{int(time.time())}")
     try:  # the pinned code stays until the resumed run's recorder is armed from it
-        return _relaunch(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, wt)
+        return _relaunch(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, wt, own_hold)
     finally:
         move.unpin(made)
 
@@ -315,6 +373,7 @@ def _relaunch(
     on: str,
     gpus: int,
     wt: str,
+    own_hold: bool = True,
 ) -> ev.Stage | None:
     opts, script, args = launch
     url, _, total = state
@@ -330,6 +389,9 @@ def _relaunch(
     if out.returncode != 0 or not found:
         event(kind="resume_failed", label=label, holder=holder, cut_job=stage.t.job, new_job=new_job, ckpt=ckpt,
               drop=drop)  # fmt: skip
+        if not own_hold:  # a hold that already ran other runs: never suggest dropping it
+            print(f"[resume] {label}: the relaunch on card {on} failed (its output above)", file=sys.stderr)
+            return None
         print(f"[resume] {label}: the relaunch on hold {new_job} failed (its output above); hold {new_job} stays held"
               f" to relaunch it by hand from model_{ckpt}.pt (`{drop}` releases it)", file=sys.stderr)  # fmt: skip
         return None
