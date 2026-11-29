@@ -413,7 +413,10 @@ class RunTest(unittest.TestCase):
 
     def test_a_bare_script_runs_here_on_the_main_checkouts(self) -> None:
         h = self._pls("train", "--task", "T", "--", "x")
-        self.assertEqual(h.cmd, [VENV_PY, "/m/resources/hcrl_isaaclab/scripts/train.py", "--task", "T", "--", "x"])
+        # a train run starts under the physics guard (python -c CODE train.py ...), which refuses unasked-for PhysX
+        self.assertEqual(h.cmd[:2], [VENV_PY, "-c"])
+        self.assertIn("resolved to PhysX", h.cmd[2])
+        self.assertEqual(h.cmd[3:], ["/m/resources/hcrl_isaaclab/scripts/train.py", "--task", "T", "--", "x"])
         self.assertEqual((h.env["PYTHONPATH"], h.env["OMNI_KIT_ACCEPT_EULA"]), ("/x", "YES"))
         self.select.assert_called_once_with("")  # an exported WT selects nothing
 
@@ -421,7 +424,7 @@ class RunTest(unittest.TestCase):
         self.select.return_value = ("/w/a:/w/b", "/w/core", ["a", "b"])
         h = self._pls("--wt", "feat", "--", "train")
         self.select.assert_called_once_with("feat")
-        self.assertEqual((h.env["PYTHONPATH"], h.cmd[1]), ("/w/a:/w/b:/x", "/w/core/scripts/train.py"))
+        self.assertEqual((h.env["PYTHONPATH"], h.cmd[3]), ("/w/a:/w/b:/x", "/w/core/scripts/train.py"))
 
     def test_a_set_with_a_data_worktree_reads_it_through_a_resources_view(self) -> None:
         """hcrl_isaaclab finds data beside its checkout, so the run imports it from a view with the set's worktree."""
@@ -446,14 +449,14 @@ class RunTest(unittest.TestCase):
         self.assertEqual(os.readlink(view / "hcrl_robots"), str(robots), "the set's worktree, not resources/'s")
         self.assertEqual(os.readlink(view / "motion_datasets"), str(resources / "motion_datasets"))
         self.assertEqual(h.env["PYTHONPATH"].split(":")[0], str(view / "hcrl_isaaclab"), "imported through the view")
-        self.assertEqual(h.cmd[1], f"{view}/hcrl_isaaclab/scripts/train.py")
+        self.assertEqual(h.cmd[3], f"{view}/hcrl_isaaclab/scripts/train.py")
 
     def test_a_set_without_data_worktrees_runs_as_before(self) -> None:
         fake = mock.Mock()
         fake.local_data.return_value = {}
         with mock.patch.dict(sys.modules, {"evaluate": fake}):
             h = self._pls("--wt", "feat", "--", "train")
-            self.assertEqual(h.cmd[1], "/m/resources/hcrl_isaaclab/scripts/train.py")
+            self.assertEqual(h.cmd[3], "/m/resources/hcrl_isaaclab/scripts/train.py")
             fake.local_data.reset_mock()
             self._pls("--", "train")
             fake.local_data.assert_not_called()

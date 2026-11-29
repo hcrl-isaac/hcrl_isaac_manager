@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from types import ModuleType
 
 from hcrl_cli import proc
 from hcrl_cli.proc import ROOT, VENV, VENV_PY, handoff
@@ -236,7 +237,19 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         path = f"{resolve(wt)[0].get(repo, str(ROOT / 'resources' / repo))}/{rel}"
     else:
         path = _local_file(script)
-    handoff([VENV_PY, path, *args], env=env)
+    guard = _physics_guard()
+    handoff([VENV_PY, *(["-c", guard.CODE] if guard.guards(path) else []), path, *args], env=env)
+
+
+def _physics_guard() -> ModuleType:
+    """scripts/cluster/res/physics_guard.py: a train run naming no physics backend refuses to start PhysX."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[2] / "scripts/cluster/res/physics_guard.py"
+    spec = importlib.util.spec_from_file_location("physics_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _with_names(extra: list[str]) -> set[str]:
