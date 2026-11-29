@@ -5,7 +5,7 @@ set -u
 cd "$(dirname "$0")/.."
 
 # every test's temp files, and its subprocesses', land in this run's own dir, removed however the run ends
-run_tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_tests.XXXXXX")
+run_tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_tests.XXXXXX") || exit 1
 trap 'rm -rf "$run_tmp"' EXIT
 export TMPDIR="$run_tmp"
 
