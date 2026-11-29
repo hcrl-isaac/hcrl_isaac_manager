@@ -304,6 +304,27 @@ class AfterCutTest(StateTest):
         self.assertEqual(self.events()[0]["kind"], "resume_unconfirmed")
 
 
+class RestartedTest(StateTest):
+    """A relaunch that trains from scratch under the resumed name is stopped and reported, never passed as resumed."""
+
+    def test_a_relaunch_that_did_not_load_its_checkpoint_is_stopped(self) -> None:
+        stopped = []
+
+        def stop(on: str, stage_id: str, holder: str, pools: list) -> int:
+            stopped.append((on, stage_id, holder))
+            return 0
+
+        with mock.patch.object(resume.ev, "cmd_stop_stage", stop), mock.patch("sys.stderr"):
+            new, launched = AfterCutTest.run_cut(
+                self, confirm="restarted from iteration 0: model_1400.pt was not loaded"
+            )
+        self.assertIsNone(new)
+        self.assertEqual(stopped, [("horizon", "/w/new", "Kick")])
+        self.assertEqual(self.armed, [], "no recorder armed for it")
+        [cmd] = launched
+        self.assertEqual(cmd[cmd.index("--load_run") + 1], "https://wandb.ai/e/p/runs/abc")
+
+
 class OwnCardTest(StateTest):
     """A cut run resumes on a free card of a running hold its holder already has, before queuing a new one."""
 

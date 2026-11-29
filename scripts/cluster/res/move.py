@@ -82,6 +82,16 @@ def launch_value(opts: list[str], flag: str) -> str:
     return ""
 
 
+def load_run_url(url: str) -> str:
+    """``url`` as ``https://wandb.ai/<entity>/<project>/runs/<id>``, the form every staged tree's train.py loads from.
+
+    An older tree recognizes only the wandb.ai host, and given another (e.g. forge.coreweave.com/wandb) it trains
+    from scratch instead of resuming.
+    """
+    found = re.search(r"/([^\s/]+)/([^\s/]+)/runs/(\w+)", url)
+    return f"https://wandb.ai/{found[1]}/{found[2]}/runs/{found[3]}" if found else url
+
+
 def drop_resume(args: list[str]) -> list[str]:
     """The script arguments without a previous resume (each of RESUME_FLAGS takes a value)."""
     out, skip = [], False
@@ -248,10 +258,16 @@ def relaunch(
 
 
 def confirm(stage: ev.Stage, past: int, deadline: float, poll_s: float = POLL_S) -> str:
-    """``ok`` once the relaunched run logs an iteration past ``past``, else the failure or ``timeout``."""
+    """``ok`` once the relaunched run logs an iteration past ``past``, else the failure or ``timeout``.
+
+    A relaunch whose first iteration is below ``past`` did not load its checkpoint: it is reported, not awaited.
+    """
     while time.monotonic() < deadline:
         log = ANSI.sub("", read_stage(stage, "log") or "")
-        if any(int(k) > past for k, _ in ITERATION.findall(log)):
+        its = [int(k) for k, _ in ITERATION.findall(log)]
+        if its and its[0] < past:
+            return f"restarted from iteration {its[0]}: model_{past}.pt was not loaded"
+        if any(k > past for k in its):
             return "ok"
         if bad := next((f for f in FAILURES if f in log), None):
             return bad
@@ -389,7 +405,7 @@ def _move(
     print(f"[move] checkpoint model_{ckpt}.pt is on W&B; stopping the run", file=sys.stderr)
     if ev.cmd_stop(lease_id, holder, pools, keep_lease=keep) != 0:
         sys.exit(f"[move] the run did not stop cleanly; nothing relaunched ({where} stays held)")
-    resume = ["--load_run", url, "--checkpoint", f"model_{ckpt}.pt", "--max_iterations", str(left)]
+    resume = ["--load_run", load_run_url(url), "--checkpoint", f"model_{ckpt}.pt", "--max_iterations", str(left)]
     rc, new_dir = relaunch(opts, script, [*drop_resume(args), *resume], target, wt, on=on, gpus=gpus)
     if rc != 0 or not new_dir:
         sys.exit(f"[move] the relaunch failed (status {rc}); resume by hand from model_{ckpt}.pt of {url}")

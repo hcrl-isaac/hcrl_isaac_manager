@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +66,28 @@ class HelperTest(unittest.TestCase):
     def test_no_new_checkpoint_before_the_deadline_gives_none(self) -> None:
         with mock.patch.object(move, "wandb_checkpoints", lambda url: {1000: 5}), mock.patch.object(move.time, "sleep"):
             self.assertIsNone(move.wait_checkpoint("u", 1000, move.time.monotonic() - 1))
+
+
+class ResumeCheckTest(unittest.TestCase):
+    """A relaunch resumes from its checkpoint, on any staged tree, or is reported."""
+
+    def test_the_load_run_url_is_the_wandb_ai_form_any_tree_reads(self) -> None:
+        forge = "https://forge.coreweave.com/wandb/ent/T1_CubePush/runs/h6xurb2x"
+        self.assertEqual(move.load_run_url(forge), "https://wandb.ai/ent/T1_CubePush/runs/h6xurb2x")
+        self.assertEqual(move.load_run_url("https://wandb.ai/e/p/runs/abc"), "https://wandb.ai/e/p/runs/abc")
+
+    def confirm(self, log: str) -> str:
+        st = move.ev.Stage(move.ev.Target("horizon", "slurm", "c1", 0, "u@l", "/w", "/w/a"))
+        with mock.patch.object(move, "read_stage", lambda stage, rel: log):
+            return move.confirm(st, 1000, time.monotonic() + 0.05, poll_s=0.01)
+
+    def test_a_relaunch_that_starts_over_is_reported_at_once(self) -> None:
+        verdict = self.confirm("Learning iteration 0/600\nLearning iteration 1/600\n")
+        self.assertEqual(verdict, "restarted from iteration 0: model_1000.pt was not loaded")
+
+    def test_a_relaunch_that_loaded_its_checkpoint_confirms(self) -> None:
+        self.assertEqual(self.confirm("Learning iteration 1000/1600\nLearning iteration 1001/1600\n"), "ok")
+        self.assertEqual(self.confirm("Learning iteration 1000/1600\n"), "timeout")
 
 
 class PinTest(unittest.TestCase):
