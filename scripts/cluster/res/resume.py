@@ -378,7 +378,8 @@ def _relaunch(
     opts, script, args = launch
     url, _, total = state
     drop = f"pls res drop --on {stage.t.pool} {new_job}"
-    resume = ["--load_run", url, "--checkpoint", f"model_{ckpt}.pt", "--max_iterations", str(total - ckpt)]
+    resume = ["--load_run", move.load_run_url(url), "--checkpoint", f"model_{ckpt}.pt",
+              "--max_iterations", str(total - ckpt)]  # fmt: skip
     where = ["--on", on, *(["--gpus", str(gpus), "--wait", "10m"] if gpus > 1 else [])]
     kept = [*move.drop_card_selection(_drop_holder(opts)), *(["--wt", wt] if wt else [])]
     argv = [*kept, *where, "--holder", holder]
@@ -405,9 +406,15 @@ def _relaunch(
     event(kind="resumed" if verdict_new == "ok" else "resume_unconfirmed", label=label, holder=holder,
           cut_job=stage.t.job, cut_state=rec["state"], new_job=new_job, card=on, ckpt=ckpt, url=new_url,
           stage=new.dir)  # fmt: skip
-    print(f"[resume] {label}: cut at iter {ckpt} (hold {stage.t.job} {rec['state']}); resumed on hold {new_job},"
-          f" card {on}" + (f", as {new_url}" if new_url else "") + (f" ({verdict_new})" if verdict_new != "ok" else ""),
-          file=sys.stderr)  # fmt: skip
+    if verdict_new.startswith("restarted"):  # a fresh run under the resumed name: stop it rather than let it train
+        stopped = ev.cmd_stop_stage(stage.t.pool, new.dir, holder, res.load_pools()) == 0
+        print(f"[resume] {label}: NOT resumed: the relaunch on card {on} {verdict_new}; "
+              + ("stopped it" if stopped else f"stop it by hand (`pls run --stop --stage {new.dir} --on {stage.t.pool}`)")
+              + f"; resume by hand from model_{ckpt}.pt of {url}", file=sys.stderr)  # fmt: skip
+        return None
+    state_word = "resumed" if verdict_new == "ok" else f"relaunched, NOT yet confirmed ({verdict_new})"
+    print(f"[resume] {label}: cut at iter {ckpt} (hold {stage.t.job} {rec['state']}); {state_word} on hold {new_job},"
+          f" card {on}" + (f", as {new_url}" if new_url else ""), file=sys.stderr)  # fmt: skip
     if verdict_new != "ok":
         return None
     move.arm_moved_recorder(new, holder, wt, opts, args, res.load_pools())  # its new W&B run, as its launch's had
