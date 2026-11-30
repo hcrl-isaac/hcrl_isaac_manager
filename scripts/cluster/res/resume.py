@@ -454,7 +454,7 @@ def _relaunch(
     where = ["--on", on, *(["--gpus", str(gpus), "--wait", "10m"] if gpus > 1 else [])]
     kept = [*move.drop_card_selection(_drop_holder(opts)), *(["--wt", wt] if wt else [])]
     argv = [*kept, *where, "--holder", holder]
-    argv += ["--detach", "--no-watch", script, "--", *move.drop_resume(args), *resume]
+    argv += ["--detach", "--no-watch", script, "--", *move.keep_physics(move.drop_resume(args), url), *resume]
     out = subprocess.run([sys.executable, ev.__file__, *argv], capture_output=True, text=True)
     sys.stderr.write(out.stderr)
     found = move.STARTED.findall(out.stderr)

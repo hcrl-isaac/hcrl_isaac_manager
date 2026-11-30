@@ -220,6 +220,8 @@ class AfterCutTest(StateTest):
                 resume.move, "read_stage", lambda st, rel: NEW_LOG if st.dir == "/w/new" else files.get(rel)
             ),
             mock.patch.object(resume.move, "wandb_checkpoints", lambda url: {1000: 1, 1400: 1}),
+            # the run's W&B config recorded Newton
+            mock.patch.object(resume.move, "keep_physics", lambda args, url: [*args, "physics=newton_mjwarp"]),
             mock.patch.object(resume, "replacement", queue),
             mock.patch.object(resume, "free_own_card", lambda t, holder: own),
             mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder: "c102-007")),
@@ -252,6 +254,7 @@ class AfterCutTest(StateTest):
         self.assertEqual(args[args.index("--checkpoint") + 1], "model_1400.pt")
         self.assertEqual(args[args.index("--max_iterations") + 1], "600", "the budget the run had left")
         self.assertEqual(args[args.index("--seed") + 1], "3", "its own arguments kept")
+        self.assertIn("physics=newton_mjwarp", args, "the backend it trained with, whatever the code's default")
         self.assertEqual(self.written, [("resumes", "1")])
         self.assertEqual(self.armed, ["/w/new"], "the resumed run's new W&B run gets its recorder")
         [ev_row] = self.events()
