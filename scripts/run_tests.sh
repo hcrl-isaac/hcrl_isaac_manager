@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 run_tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_tests.XXXXXX") || exit 1
 trap 'rm -rf "$run_tmp"' EXIT
 export TMPDIR="$run_tmp"
+# a suite stays near 4 cores and yields to sims sharing the box (hcrl2's deploy-sims stall under a full-box suite)
+for var in OMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS NUMEXPR_NUM_THREADS; do
+    export "$var=${!var:-4}"
+done
+renice -n 10 $$ > /dev/null 2>&1 || true
 
 failed=() found=0
 while IFS= read -r dir; do

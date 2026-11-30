@@ -152,6 +152,11 @@ class CpuRunTest(unittest.TestCase):
             mock.patch.object(ev, "wandb_env", return_value={}),
             mock.patch.object(ev, "local_workspace", return_value=str(local_ws)),
             mock.patch.object(ev, "local_code", return_value={"robot_rl": str(src)}),
+            # the run sizes its pools to its cores only when its caller sets none (run_tests.sh sets them)
+            mock.patch.dict(
+                os.environ,
+                {v: "" for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")},
+            ),
         ]
         for p in self.patches:
             p.start()
