@@ -47,12 +47,14 @@ def event(**row: object) -> None:
 
 @contextmanager
 def _locked() -> Iterator[dict]:
-    """``holds`` (cut job id -> replacement job id) and ``pending`` (stage dir -> card), under a file lock."""
+    """``holds`` (cut job id -> replacement job id), ``owners`` (hold job id -> its holder) and ``pending`` (stage
+    dir -> card), under a file lock."""
     REPLACEMENTS.parent.mkdir(parents=True, exist_ok=True)
     with (REPLACEMENTS.parent / "replacements.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         table = json.loads(REPLACEMENTS.read_text()) if REPLACEMENTS.is_file() else {}
         table.setdefault("holds", {})
+        table.setdefault("owners", {})
         table.setdefault("pending", {})
         table.setdefault("resumed", {})
         yield table
@@ -187,16 +189,37 @@ def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
         if out.returncode != 0 or not found:
             raise SystemExit(f"[resume] could not queue a hold to replace job {t.job} on {t.pool}")
         table["holds"][t.job] = found[1]
+        table["owners"][found[1]] = holder
         event(kind="hold_queued", cut_job=t.job, new_job=found[1], cluster=t.pool, holder=holder, **rec)
         print(f"[resume] queued hold {found[1]} on {t.pool} to replace job {t.job}", file=sys.stderr)
         return found[1]
 
 
+def own(job: str, holder: str, force: bool = False) -> str:
+    """Record hold ``job`` as ``holder``'s; returns the holder it was recorded for before ("" if none).
+
+    Raises:
+        SystemExit: Another holder owns it and ``force`` is not set.
+    """
+    with _locked() as table:
+        before = table["owners"].get(job, "")
+        if before and before != holder and not force:
+            raise SystemExit(f"[res] hold {job} is {before}'s; pass --force to record it as {holder}'s")
+        table["owners"][job] = holder
+        return before
+
+
+def owners() -> dict[str, str]:
+    """Hold job id -> the holder recorded for it (``pls res own``, or the resume that queued it)."""
+    with _locked() as table:
+        return dict(table["owners"])
+
+
 def free_own_card(t: ev.Target, holder: str) -> str:
     """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
 
-    A hold is ``holder``'s only when every lease on it is: a hold another session also leases on is shared, and
-    its free cards may be that session's plan.
+    A hold is ``holder``'s when it is recorded as theirs, whoever else leases cards on it. An unrecorded hold is
+    theirs only when every lease on it is, since another session's free cards there may be that session's plan.
     """
     pools = [p for p in res.load_pools() if p.name == t.pool]
     if not pools:
@@ -207,7 +230,9 @@ def free_own_card(t: ev.Target, holder: str) -> str:
     for x in leases:
         if x.job and res.pool_for_label(x.report, pools):
             holders.setdefault(x.job, set()).add(x.holder)
-    mine = {job for job, who in holders.items() if who == {holder} and job != t.job}
+    recorded = owners()
+    unrecorded = {job for job, who in holders.items() if who == {holder} and job not in recorded}
+    mine = ({job for job, who in recorded.items() if who == holder} | unrecorded) - {t.job}
     taken = ls.by_card(leases)
     for r in res.probe_all(pools):
         if r.error:

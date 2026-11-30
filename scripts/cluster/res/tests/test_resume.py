@@ -98,6 +98,7 @@ class ReplacementTest(StateTest):
         self.assertIn("--partition", calls[0])
         self.assertEqual(calls[0][calls[0].index("--time") + 1], "2-00:00:00")
         self.assertEqual(self.events()[0]["kind"], "hold_queued")
+        self.assertEqual(resume.owners(), {"105901": "Kick"}, "the hold it queued is the queuer's own")
 
     def test_the_job_id_is_cluster_devs_own_line_not_an_earlier_number(self) -> None:
         banner = "Welcome to Horizon. Allocation balance: 1234567 SU, 20261125.\n"
@@ -382,6 +383,23 @@ class OwnCardTest(StateTest):
     def test_a_free_card_on_a_hold_two_sessions_lease_on_is_never_taken(self) -> None:
         found = self.lookup([self.card("c128-013", 2, "109499"), self.card("c128-013", 3, "109499")])
         self.assertEqual(found, {"Kick": "", "Other": "", "Nobody": ""})
+
+    def test_a_hold_recorded_as_the_holders_lends_its_free_cards_to_them_alone(self) -> None:
+        resume.own("109499", "Kick")  # Other leases a card on it, by agreement
+        found = self.lookup([self.card("c128-013", 2, "109499")])
+        self.assertEqual(found, {"Kick": "c128-013:109499:2", "Other": "", "Nobody": ""})
+
+    def test_a_hold_recorded_as_anothers_is_not_the_holders_though_only_they_lease_on_it(self) -> None:
+        resume.own("107936", "Other")
+        found = self.lookup([self.card("c103-020", 2, "107936")])
+        self.assertEqual(found, {"Kick": "", "Other": "c103-020:107936:2", "Nobody": ""})
+
+    def test_recording_another_holders_hold_needs_force(self) -> None:
+        self.assertEqual(resume.own("109499", "Kick"), "")
+        with self.assertRaises(SystemExit):
+            resume.own("109499", "Other")
+        self.assertEqual(resume.own("109499", "Other", force=True), "Kick")
+        self.assertEqual(resume.owners(), {"109499": "Other"})
 
     def test_a_card_reserved_for_another_holder_is_skipped_and_ones_own_reservation_is_not(self) -> None:
         cards = [self.card("c103-020", 2, "107936")]
