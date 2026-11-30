@@ -977,6 +977,11 @@ def main() -> None:
     rv.add_argument("--note", default="", help="what it is for, and who granted the priority")
     rv.add_argument("--end", nargs="?", const="", help="end your reservation (by id, or all of yours)")
     sub.add_parser("leases", help="list leases and reservations (no probe)")
+    ow = sub.add_parser("own", help="record a running hold as yours, so auto-resume uses its free cards")
+    ow.add_argument("job", help="the hold's SLURM job id (`pls jobs --on <cluster>`)")
+    ow.add_argument("--pool", required=True, help="the cluster the hold runs on")
+    ow.add_argument("--holder", required=True, help="your session's name")
+    ow.add_argument("--force", action="store_true", help="take over a hold recorded as another holder's")
     evp = sub.add_parser("events", help="print every resume and replacement hold, one JSON line each")
     evp.add_argument("--follow", action="store_true", help="keep printing new events")
     sub.add_parser("pools", help="list the configured pools")
@@ -990,6 +995,16 @@ def main() -> None:
         import resume
 
         resume.print_events(args.follow)
+        return
+    if args.cmd == "own":
+        import resume
+
+        ls.check_holder(args.holder, pools)
+        before = resume.own(args.pool, args.job, args.holder, args.force)
+        print(
+            f"[res] hold {args.job} is {args.holder}'s"
+            + (f" (was {before}'s)" if before and before != args.holder else "")
+        )
         return
     if args.cmd == "pools":
         for p in pools:
