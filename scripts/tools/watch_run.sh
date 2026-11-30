@@ -40,6 +40,8 @@ ERRPAT='Traceback|error running python|Error executing|CUDA out of memory|Could 
 # internet scanner that probes its port (TACC amd-rtx) with version-mismatch errors while the step runs on
 BENIGNPAT='omni/kit/pipapi|pip3-envs|no current CUDA context|ignore_import_check|_process_ext_pipapi_config|http_parser'
 BENIGNPAT+='|Incompatible versions of client and server code|protocol_version [0-9]+ not supported|destroy_forward: no init'
+# an in-training video clip RTX filmed without the scene is discarded and training goes on (both wordings)
+BENIGNPAT+='|RTX drew [0-9]+/[0-9]+ frames without the scene|frames show no scene detail'
 
 # A Python traceback is judged per segment (each header with its frames and exception line; chained "During handling
 # ..." tracebacks are further segments): noise only when every segment's exception line is benign (Kit's pipapi
