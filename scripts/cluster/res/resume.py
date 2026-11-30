@@ -57,8 +57,25 @@ def _locked() -> Iterator[dict]:
         table.setdefault("owners", {})
         table.setdefault("pending", {})
         table.setdefault("resumed", {})
+        _key_holds_by_holder(table)
         yield table
         REPLACEMENTS.write_text(json.dumps(table))
+
+
+def _key_holds_by_holder(table: dict) -> None:
+    """Rekey replacement records from the cut job alone to ``<job>:<holder>``, by the holder of its pending rows.
+
+    A record no pending row names is dropped; one several holders' rows name stays bare (unread) and is reported.
+    """
+    for job in [k for k in table["holds"] if ":" not in k]:
+        holders = {str(r.get("holder")) for r in table["pending"].values() if str(r.get("job")) == job}
+        if len(holders) == 1:
+            table["holds"][f"{job}:{holders.pop()}"] = table["holds"].pop(job)
+        elif not holders:
+            table["holds"].pop(job)
+        else:
+            print(f"[resume] replacement {table['holds'][job]} of cut job {job} has runs of {sorted(holders)};"
+                  " left unassigned, so each holder's next resume queues its own", file=sys.stderr)  # fmt: skip
 
 
 def pending_stages(holder: str, pools: list) -> list[tuple[str, ev.Stage]]:
