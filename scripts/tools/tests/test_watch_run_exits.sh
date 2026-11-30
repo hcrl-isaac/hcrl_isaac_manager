@@ -85,6 +85,17 @@ printf '%s\n%s\n' "$pipapi" "$real" > "$T/real_tb.log"
 out="$(watch "$T/real_tb.log")"; rc=$?
 check "a real traceback beside the pipapi one is FAILED" '[ "$rc" = 1 ] && case $out in *FAILED*) true ;; *) false ;; esac'
 check "and the report shows the real one, not the boot noise" 'case $out in *illegal\ memory*) true ;; *) false ;; esac && case $out in *pip3-envs*) false ;; *) true ;; esac'
+# an in-training clip RTX filmed without the scene is discarded while training goes on
+dropped='Traceback (most recent call last):
+  File "/workspace/ext/hcrl_isaaclab/scripts/utils/video_utils.py", line 640, in _close
+    self._close_writer()
+RuntimeError: RTX drew 191/191 frames without the scene; discarded /tmp/clip.mp4'
+printf 'Learning iteration 2600/4000\n%s\nLearning iteration 2624/4000\n' "$dropped" > "$T/dropped_clip.log"
+out="$(timeout 5 bash "$REPO/scripts/tools/watch_run.sh" probe "$T/dropped_clip.log" 4000 20 0 2>&1)"; rc=$?
+check "a discarded RTX clip during training is not FAILED" '[ "$rc" = 124 ] && case $out in *FAILED*) false ;; *) true ;; esac'
+printf 'Learning iteration 2600/4000\n%s\n' "${dropped/RTX drew 191\/191 frames without the scene/191 of 191 frames show no scene detail (the sky only)}" > "$T/dropped_clip2.log"
+out="$(timeout 5 bash "$REPO/scripts/tools/watch_run.sh" probe "$T/dropped_clip2.log" 4000 20 0 2>&1)"; rc=$?
+check "nor in the current wording" '[ "$rc" = 124 ] && case $out in *FAILED*) false ;; *) true ;; esac'
 # a benign segment chained into a real failure is still a failure: each segment is judged by its exception line
 chained='Traceback (most recent call last):
   File "/isaac-sim/extscache/omni.kit.pipapi-0.0.0/omni/kit/pipapi/pipapi.py", line 412, in _ensure_env
