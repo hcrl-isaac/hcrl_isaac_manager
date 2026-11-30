@@ -171,6 +171,12 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(self.parse("", used=900, util=60).state, "free")
         self.assertEqual(self.parse("", used=900, util=60, desktop=None).state, "held")
 
+    def test_utilization_on_a_card_with_no_memory_in_use_leaves_it_free(self) -> None:
+        card = self.parse("", used=0, util=100, desktop=None)
+        self.assertEqual(card.state, "free", "no CUDA context: the reading is left over from an ended run")
+        self.assertIn("100% utilization", card.note)
+        self.assertEqual(self.parse("", used=1, util=100, desktop=None).state, "held", "a context holds memory")
+
     def test_memory_nobody_lists_still_holds_it(self) -> None:
         self.assertEqual(self.parse("GPU-0, 100, 300\n", used=12000).state, "held")
 

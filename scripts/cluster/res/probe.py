@@ -16,7 +16,8 @@ from sshslot import SSH
 # Idle cards read 0-545 MiB and the smallest card seen in use reads ~2.4 GB, so 1 GiB sits in that gap: at or
 # above this with no visible process a card is held (e.g. Isaac kept its VRAM after exit).
 HELD_MIB = 1024
-# Utilization at or above this with no visible process also means the card is in use.
+# Utilization at or above this with no visible process also means the card is in use, unless it has no memory in
+# use at all: any CUDA context holds some, so that reading is left over from a run that has ended.
 HELD_UTIL = 10
 # On a `desktop` pool, the login user's own processes under this much memory are its desktop apps, not runs.
 DESKTOP_MIB = 2048
@@ -258,8 +259,10 @@ def parse_gpu_query(
         elif desktop is not None:  # compositing keeps utilization up, and graphics apps hold unlisted memory
             if card.mem_used - desktop_mib[card.index] >= max(HELD_MIB, desktop.max_mib):
                 card.state = "held"
-        elif card.mem_used >= HELD_MIB or card.util >= HELD_UTIL:
+        elif card.mem_used >= HELD_MIB or (card.util >= HELD_UTIL and card.mem_used > 0):
             card.state = "held"
+        elif card.util >= HELD_UTIL:
+            card.note = f"reads {card.util}% utilization with no memory or process in use: left over from an ended run"
     _hold_cards_cuda_hides(cards, sections["cuda"], unmasked)
     return cards
 
