@@ -226,6 +226,16 @@ def test_scripts() -> None:
     handoff(["bash", "scripts/run_tests.sh"])
 
 
+TEST_THREADS = "4"
+"""Threads per numeric library in a test run, so a suite stays near 4 cores on a box shared with live sims."""
+THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+def capped_threads() -> dict[str, str]:
+    """``THREAD_VARS`` at ``TEST_THREADS`` unless the caller set them."""
+    return {k: os.environ.get(k, TEST_THREADS) for k in THREAD_VARS}
+
+
 TEST_USAGE = """usage: pls test [<repo>] [--wt <set>] [pytest args]
 
 A workspace repo's CPU smoke tests (pytest -m "not gpu"; default repo hcrl_isaaclab).
@@ -263,4 +273,5 @@ def test(repo: str, args: list[str]) -> None:
     plugins = str(Path(__file__).resolve().parent / "pytest_plugins")
     pythonpath = os.pathsep.join(p for p in (plugins, pythonpath) if p)
     cmd = [str(ROOT / VENV_PY), "-m", "pytest", "-p", "pls_exit_status", "-m", "not gpu", *rest]
-    handoff(cmd, echo=True, env={"OMNI_KIT_ACCEPT_EULA": "YES", "PYTHONPATH": pythonpath})
+    os.nice(10)  # the suite yields to sims sharing the box; the exec'd pytest keeps this priority
+    handoff(cmd, echo=True, env={"OMNI_KIT_ACCEPT_EULA": "YES", "PYTHONPATH": pythonpath, **capped_threads()})

@@ -79,6 +79,17 @@ class PassThroughTest(unittest.TestCase):
             self.assertEqual(h.cmd[-2:], ["-k", "walk"])
             chdir.assert_called_with(cli.ROOT / "resources" / "hcrl_isaaclab")  # after the CLI's own chdir to ROOT
 
+    def test_test_caps_numeric_threads_and_keeps_a_callers_own(self) -> None:
+        with (
+            mock.patch.object(workspace.Path, "is_dir", return_value=True),
+            mock.patch("os.nice") as nice,
+            mock.patch.dict(os.environ, {"MKL_NUM_THREADS": "2"}),
+        ):
+            h, _ = self._pls("test")
+        nice.assert_called_once_with(10)
+        self.assertEqual((h.env["OMP_NUM_THREADS"], h.env["OPENBLAS_NUM_THREADS"]), ("4", "4"))
+        self.assertEqual(h.env["MKL_NUM_THREADS"], "2", "a value the caller set wins")
+
     def test_test_runs_a_worktree_set_from_the_repos_worktree(self) -> None:
         fake = types.ModuleType("worktree_env")
         fake.select = mock.Mock(return_value=("/w/mbrl:/w/core", "/w/core", ["mbrl_tasks", "hcrl_isaaclab"]))
