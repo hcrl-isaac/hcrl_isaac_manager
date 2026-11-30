@@ -116,7 +116,9 @@ def recorder_alive(stage: Stage, deadline_s: float = RECORDER_START_S, poll_s: f
 def arm_recorder(
     run: str, holder: str, wt: str, pools: list, launch: Callable = subprocess.run, alive: Callable = recorder_alive
 ) -> tuple[str, str]:
-    """Start an async recorder that follows ``run`` into W&B on a shared card of a render pool with ``recorder_root``.
+    """Start an async recorder that follows ``run`` into W&B on a shared card of a pool with ``recorder_root``.
+
+    Render pools film with RTX; when none can start one, a pool without RTX records viser states, which score alike.
 
     Returns:
         ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did.
@@ -124,12 +126,14 @@ def arm_recorder(
     from evaluate import Stage, make_target
 
     entity, project, run_id = run.split("/")
-    why = "no render pool with recorder_root could start one"
-    for pool in (p for p in pools if p.settings.get("recorder_root") and p.settings.get("render")):
+    why = "no pool with recorder_root could start one"
+    rooted = [p for p in pools if p.settings.get("recorder_root")]
+    for pool in sorted(rooted, key=lambda p: not p.settings.get("render")):
+        video = [RECORDER_KIT] if pool.settings.get("render") else ["--video_format", "viser"]
         cmd = [sys.executable, str(HERE / "evaluate.py"), "--any", "--pool", pool.name, "--share-mine", "--min-free-gb"]
         cmd += [str(RECORDER_GB), "--root", pool.settings["recorder_root"], "--holder", holder, "--detach"]
         cmd += [*(["--wt", wt] if wt else []), RECORDER, "--", "--mode", "async", "--follow", "--only_run", run_id]
-        cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", RECORDER_KIT]
+        cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", *video]
         out = launch(cmd, capture_output=True, text=True)
         sys.stderr.write(out.stderr or "")
         found = RECORDER_STARTED.findall(out.stderr or "")

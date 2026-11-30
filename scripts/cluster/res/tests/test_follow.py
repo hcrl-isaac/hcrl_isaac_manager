@@ -79,10 +79,12 @@ class EvalModeTest(unittest.TestCase):
 
 class RecorderTest(unittest.TestCase):
     POOLS = [
-        Pool("larg-a100", "ssh", {}),
+        Pool("ray", "ray", {}),
         Pool("larg-a40", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3", "render": True}),
         Pool("ebuntu", "ssh", {"user": "u", "recorder_root": "/home/e/isaac3", "render": True}),
-        Pool("horizon-like", "ssh", {"recorder_root": "/r"}),  # a root, but no RTX render: never picked
+        Pool(
+            "larg-a100", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3"}
+        ),  # a root without RTX: viser, tried last
     ]
 
     def arm(self, wt: str, codes: list[int], verdicts: list[str] | None = None, calls: list | None = None) -> tuple:
@@ -117,18 +119,26 @@ class RecorderTest(unittest.TestCase):
     def test_a_recorder_that_dies_before_its_first_sweep_is_not_armed(self) -> None:
         on, why = self.arm("", [0, 0], ["it exited before its first sweep:\nTraceback", "ok"])
         self.assertEqual(on, "ebuntu", "the next render pool is tried")
-        on, why = self.arm("", [0, 1], ["it exited before its first sweep:\nCUDA numbers pepi:gpu3 cuda:0"])
+        on, why = self.arm("", [0, 1, 1], ["it exited before its first sweep:\nCUDA numbers pepi:gpu3 cuda:0"])
         self.assertEqual(on, "")
         self.assertIn("pepi:gpu3", why)
         self.assertIn("died", why)
 
-    def test_only_render_pools_are_tried(self) -> None:
+    def test_render_pools_film_first_and_a_rootless_pool_is_never_tried(self) -> None:
         calls = []
-        self.arm("", [1, 1], calls=calls)
-        self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a40", "ebuntu"])
+        self.arm("", [1, 1, 1], calls=calls)
+        self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a40", "ebuntu", "larg-a100"])
+        self.assertIn(follow.RECORDER_KIT, calls[0])
+        self.assertNotIn("--video_format", calls[0], "a render pool films with RTX")
+
+    def test_with_every_render_pool_full_a_pool_without_rtx_records_viser(self) -> None:
+        calls = []
+        self.assertEqual(self.arm("", [1, 1, 0], calls=calls), ("larg-a100", "/var/rec/ab"))
+        self.assertEqual(calls[2][calls[2].index("--video_format") + 1], "viser")
+        self.assertNotIn(follow.RECORDER_KIT, calls[2], "viser starts no Kit renderer")
 
     def test_no_pool_starts_one(self) -> None:
-        self.assertEqual(self.arm("", [1, 1])[0], "")
+        self.assertEqual(self.arm("", [1, 1, 1])[0], "")
 
     def test_a_recorder_is_alive_once_it_sweeps_and_dead_once_it_exits_first(self) -> None:
         stage = _stage()
