@@ -979,6 +979,7 @@ def main() -> None:
     sub.add_parser("leases", help="list leases and reservations (no probe)")
     ow = sub.add_parser("own", help="record a running hold as yours, so auto-resume uses its free cards")
     ow.add_argument("job", help="the hold's SLURM job id (`pls jobs --on <cluster>`)")
+    ow.add_argument("--pool", required=True, help="the cluster the hold runs on")
     ow.add_argument("--holder", required=True, help="your session's name")
     ow.add_argument("--force", action="store_true", help="take over a hold recorded as another holder's")
     evp = sub.add_parser("events", help="print every resume and replacement hold, one JSON line each")
@@ -999,7 +1000,7 @@ def main() -> None:
         import resume
 
         ls.check_holder(args.holder, pools)
-        before = resume.own(args.job, args.holder, args.force)
+        before = resume.own(args.pool, args.job, args.holder, args.force)
         print(
             f"[res] hold {args.job} is {args.holder}'s"
             + (f" (was {before}'s)" if before and before != args.holder else "")

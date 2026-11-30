@@ -47,8 +47,8 @@ def event(**row: object) -> None:
 
 @contextmanager
 def _locked() -> Iterator[dict]:
-    """``holds`` (cut job id -> replacement job id), ``owners`` (hold job id -> its holder) and ``pending`` (stage
-    dir -> card), under a file lock."""
+    """``holds`` (cut job id -> replacement job id), ``owners`` (``<pool>:<job>`` -> the hold's holder) and
+    ``pending`` (stage dir -> card), under a file lock."""
     REPLACEMENTS.parent.mkdir(parents=True, exist_ok=True)
     with (REPLACEMENTS.parent / "replacements.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -189,30 +189,57 @@ def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
         if out.returncode != 0 or not found:
             raise SystemExit(f"[resume] could not queue a hold to replace job {t.job} on {t.pool}")
         table["holds"][t.job] = found[1]
-        table["owners"][found[1]] = holder
+        table["owners"][f"{t.pool}:{found[1]}"] = holder
         event(kind="hold_queued", cut_job=t.job, new_job=found[1], cluster=t.pool, holder=holder, **rec)
         print(f"[resume] queued hold {found[1]} on {t.pool} to replace job {t.job}", file=sys.stderr)
         return found[1]
 
 
-def own(job: str, holder: str, force: bool = False) -> str:
-    """Record hold ``job`` as ``holder``'s; returns the holder it was recorded for before ("" if none).
+def own(pool: str, job: str, holder: str, force: bool = False) -> str:
+    """Record ``pool``'s hold ``job`` as ``holder``'s; returns the holder it was recorded for before ("" if none).
 
     Raises:
-        SystemExit: Another holder owns it and ``force`` is not set.
+        SystemExit: Without ``force``, when another holder owns it or (unrecorded) leases cards on it.
     """
+    pools = [p for p in res.load_pools() if p.name == pool]
+    with ls.locked_state() as (store, _):
+        leases = list(store)
+    others = sorted({
+        x.holder for x in leases if x.job == job and x.holder != holder and res.pool_for_label(x.report, pools)
+    })
     with _locked() as table:
-        before = table["owners"].get(job, "")
+        before = table["owners"].get(f"{pool}:{job}", "")
         if before and before != holder and not force:
             raise SystemExit(f"[res] hold {job} is {before}'s; pass --force to record it as {holder}'s")
-        table["owners"][job] = holder
+        if not before and others and not force:
+            raise SystemExit(
+                f"[res] {', '.join(others)} also lease on hold {job}; recording it as {holder}'s lets your resumes"
+                " take its free cards, so agree with them and pass --force"
+            )
+        table["owners"][f"{pool}:{job}"] = holder
         return before
 
 
-def owners() -> dict[str, str]:
-    """Hold job id -> the holder recorded for it (``pls res own``, or the resume that queued it)."""
+def owners(pool: str) -> dict[str, str]:
+    """``pool``'s hold job id -> the holder recorded for it (``pls res own``, or the resume that queued it)."""
     with _locked() as table:
-        return dict(table["owners"])
+        return {k.split(":", 1)[1]: v for k, v in table["owners"].items() if k.split(":", 1)[0] == pool}
+
+
+def prune_owners(t: ev.Target) -> None:
+    """Drop ownership records of ``t.pool``'s holds that sacct reports ended (kept when sacct cannot say)."""
+    jobs = sorted(owners(t.pool))
+    if not jobs:
+        return
+    out = _login(t, f"sacct -j {shlex.quote(','.join(jobs))} -X -n -P -o JobID,State")
+    ended = {
+        jid for jid, _, state in (x.partition("|") for x in out.splitlines() if "|" in x)
+        if state.split()[0] not in SLURM_LIVE
+    }  # fmt: skip
+    if ended:
+        with _locked() as table:
+            for job in ended:
+                table["owners"].pop(f"{t.pool}:{job}", None)
 
 
 def free_own_card(t: ev.Target, holder: str) -> str:
@@ -230,7 +257,8 @@ def free_own_card(t: ev.Target, holder: str) -> str:
     for x in leases:
         if x.job and res.pool_for_label(x.report, pools):
             holders.setdefault(x.job, set()).add(x.holder)
-    recorded = owners()
+    prune_owners(t)
+    recorded = owners(t.pool)
     unrecorded = {job for job, who in holders.items() if who == {holder} and job not in recorded}
     mine = ({job for job, who in recorded.items() if who == holder} | unrecorded) - {t.job}
     taken = ls.by_card(leases)

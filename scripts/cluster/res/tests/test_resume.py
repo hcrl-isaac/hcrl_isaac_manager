@@ -98,7 +98,7 @@ class ReplacementTest(StateTest):
         self.assertIn("--partition", calls[0])
         self.assertEqual(calls[0][calls[0].index("--time") + 1], "2-00:00:00")
         self.assertEqual(self.events()[0]["kind"], "hold_queued")
-        self.assertEqual(resume.owners(), {"105901": "Kick"}, "the hold it queued is the queuer's own")
+        self.assertEqual(resume.owners("horizon"), {"105901": "Kick"}, "the hold it queued is the queuer's own")
 
     def test_the_job_id_is_cluster_devs_own_line_not_an_earlier_number(self) -> None:
         banner = "Welcome to Horizon. Allocation balance: 1234567 SU, 20261125.\n"
@@ -342,12 +342,12 @@ class OwnCardTest(StateTest):
         self.assertEqual([c[c.index("--on") + 1] for c in launched], ["c103-020:107936:1", "c102-007:105901:2"])
         self.assertIsNotNone(new)
 
-    def lookup(self, cards: list[Card], reserve: list[tuple[str, str]] = ()) -> dict[str, str]:
-        """free_own_card per holder over a store with Kick's hold 107936, Other's 109498, the shared 109499."""
+    def leases(self) -> None:
+        """A lease store with Kick's hold 107936, Other's 109498, the shared 109499 and the cut hold 100."""
         p = mock.patch.object(resume.ls, "STORE", Path(tempfile.mkdtemp(dir=self.d)) / "leases.json")
         p.start()
         self.addCleanup(p.stop)
-        with resume.ls.locked_state() as (store, reservations):
+        with resume.ls.locked_state() as (store, _):
             for lid, key, card, holder, job in [  # keyed by the card's uuid, as res.claim records them
                 ("a1", "GPU-c103-020-0", "c103-020:0 (job 107936)", "Kick", "107936"),  # Kick's running hold
                 ("b1", "GPU-c128-012-0", "c128-012:0 (job 109498)", "Other", "109498"),  # Other's hold
@@ -356,11 +356,23 @@ class OwnCardTest(StateTest):
                 ("a2", "GPU-c101-001-2", "c101-001:2 (job 100)", "Kick", "100"),  # the cut hold itself
             ]:
                 store.append(resume.ls.Lease(lid, key, card, "horizon (horizon)", holder, job=job))
+        p = mock.patch.object(resume.res, "load_pools", lambda: [POOL])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def lookup(
+        self, cards: list[Card], reserve: list[tuple[str, str]] = (), sacct: str = "", fresh: bool = True
+    ) -> dict[str, str]:
+        """free_own_card per holder over :meth:`leases`' store (a new one if ``fresh``); ``sacct`` is the login's."""
+        if fresh:
+            self.leases()
+        with resume.ls.locked_state() as (_, reservations):
+            reservations.clear()
             for rid, (holder, key) in enumerate(reserve):
                 reservations.append(resume.ls.Reservation(f"r{rid}", holder, keys=key, expires=time.time() + 3600))
         with (
-            mock.patch.object(resume.res, "load_pools", lambda: [POOL]),
             mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: sacct),
         ):
             return {h: resume.free_own_card(_stage().t, h) for h in ("Kick", "Other", "Nobody")}
 
@@ -385,21 +397,41 @@ class OwnCardTest(StateTest):
         self.assertEqual(found, {"Kick": "", "Other": "", "Nobody": ""})
 
     def test_a_hold_recorded_as_the_holders_lends_its_free_cards_to_them_alone(self) -> None:
-        resume.own("109499", "Kick")  # Other leases a card on it, by agreement
-        found = self.lookup([self.card("c128-013", 2, "109499")])
+        self.leases()
+        resume.own("horizon", "109499", "Kick", force=True)  # Other leases a card on it, by agreement
+        found = self.lookup([self.card("c128-013", 2, "109499")], sacct="109499|RUNNING\n", fresh=False)
         self.assertEqual(found, {"Kick": "c128-013:109499:2", "Other": "", "Nobody": ""})
 
     def test_a_hold_recorded_as_anothers_is_not_the_holders_though_only_they_lease_on_it(self) -> None:
-        resume.own("107936", "Other")
-        found = self.lookup([self.card("c103-020", 2, "107936")])
+        self.leases()
+        resume.own("horizon", "107936", "Other", force=True)
+        found = self.lookup([self.card("c103-020", 2, "107936")], sacct="107936|RUNNING\n", fresh=False)
         self.assertEqual(found, {"Kick": "", "Other": "c103-020:107936:2", "Nobody": ""})
 
+    def test_recording_a_hold_another_session_leases_on_needs_force_and_names_it(self) -> None:
+        self.leases()
+        with self.assertRaises(SystemExit) as ctx:
+            resume.own("horizon", "109499", "Kick")
+        self.assertIn("Other also lease on hold 109499", str(ctx.exception))
+        self.assertEqual(resume.own("horizon", "107936", "Kick"), "", "only Kick leases there")
+
     def test_recording_another_holders_hold_needs_force(self) -> None:
-        self.assertEqual(resume.own("109499", "Kick"), "")
+        self.leases()
+        self.assertEqual(resume.own("horizon", "109499", "Kick", force=True), "")
         with self.assertRaises(SystemExit):
-            resume.own("109499", "Other")
-        self.assertEqual(resume.own("109499", "Other", force=True), "Kick")
-        self.assertEqual(resume.owners(), {"109499": "Other"})
+            resume.own("horizon", "109499", "Other")
+        self.assertEqual(resume.own("horizon", "109499", "Other", force=True), "Kick")
+        self.assertEqual(resume.owners("horizon"), {"109499": "Other"})
+        self.assertEqual(resume.owners("delta"), {}, "a record is the cluster's own")
+
+    def test_a_record_whose_hold_ended_is_dropped_and_one_sacct_cannot_place_is_kept(self) -> None:
+        self.leases()
+        resume.own("horizon", "107936", "Kick")
+        resume.own("horizon", "200", "Kick")
+        self.lookup([], sacct="107936|COMPLETED\n", fresh=False)
+        self.assertEqual(resume.owners("horizon"), {"200": "Kick"})
+        self.lookup([], sacct="", fresh=False)  # sacct failed: nothing is dropped
+        self.assertEqual(resume.owners("horizon"), {"200": "Kick"})
 
     def test_a_card_reserved_for_another_holder_is_skipped_and_ones_own_reservation_is_not(self) -> None:
         cards = [self.card("c103-020", 2, "107936")]
