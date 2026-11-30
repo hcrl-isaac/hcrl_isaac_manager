@@ -22,6 +22,7 @@ from typing import Any
 import evaluate as ev
 import follow
 import leases as ls
+import physics_guard
 from inventory import Pool
 
 TRAIN = "scripts/train.py"
@@ -185,6 +186,19 @@ def resume_warmup(url: str) -> int:
     if not str(cfg.get("class_name", "")).endswith("OffPolicyRunner"):
         return 0
     return int(cfg.get("resume_warmup_steps_per_env") or 0)
+
+
+def keep_physics(args: list[str], url: str) -> list[str]:
+    """``args`` naming the physics backend the W&B run trained with, so its relaunch keeps it on any code line."""
+    if any(arg.startswith("physics=") for arg in args):
+        return args
+    import wandb
+
+    head, _, run_id = url.partition("/runs/")
+    entity, project = head.rstrip("/").split("/")[-2:]
+    env_cfg = wandb.Api().run(f"{entity}/{project}/{run_id.split('/')[0]}").config.get("env_cfg", {})
+    preset = physics_guard.preset_of(env_cfg)
+    return [*args, f"physics={preset}"] if preset else args
 
 
 def wait_checkpoint(url: str, after: int, deadline: float, poll_s: float = POLL_S) -> int | None:
@@ -406,7 +420,8 @@ def _move(
     if ev.cmd_stop(lease_id, holder, pools, keep_lease=keep) != 0:
         sys.exit(f"[move] the run did not stop cleanly; nothing relaunched ({where} stays held)")
     resume = ["--load_run", load_run_url(url), "--checkpoint", f"model_{ckpt}.pt", "--max_iterations", str(left)]
-    rc, new_dir = relaunch(opts, script, [*drop_resume(args), *resume], target, wt, on=on, gpus=gpus)
+    args = keep_physics(drop_resume(args), url)
+    rc, new_dir = relaunch(opts, script, [*args, *resume], target, wt, on=on, gpus=gpus)
     if rc != 0 or not new_dir:
         sys.exit(f"[move] the relaunch failed (status {rc}); resume by hand from model_{ckpt}.pt of {url}")
     t_pool, t_host, t_gpu, t_job, t_uuid = ev._lease_card(target or recording_lease(new_dir), holder, pools)

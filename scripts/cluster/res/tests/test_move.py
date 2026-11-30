@@ -240,6 +240,7 @@ class MoveTest(unittest.TestCase):
             mock.patch.object(move, "wandb_checkpoints", lambda url: {1000: 5}),
             mock.patch.object(move, "wait_checkpoint", lambda url, after, dl: 1250),
             mock.patch.object(move, "resume_warmup", lambda url: self.warmup),
+            mock.patch.object(move, "keep_physics", lambda args, url: args),
             mock.patch.object(move, "confirm", lambda st, past, dl: "ok"),
             mock.patch.object(move.ls, "is_cpu", lambda x: False),
         ]
