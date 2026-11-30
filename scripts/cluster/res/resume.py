@@ -47,7 +47,7 @@ def event(**row: object) -> None:
 
 @contextmanager
 def _locked() -> Iterator[dict]:
-    """``holds`` (cut job id -> replacement job id), ``owners`` (``<pool>:<job>`` -> the hold's holder) and
+    """``holds`` (``<cut job>:<holder>`` -> replacement job id), ``owners`` (``<pool>:<job>`` -> the hold's holder) and
     ``pending`` (stage dir -> card), under a file lock."""
     REPLACEMENTS.parent.mkdir(parents=True, exist_ok=True)
     with (REPLACEMENTS.parent / "replacements.lock").open("w") as lock:
@@ -171,10 +171,10 @@ def verdict(stage_files: dict[str, str | None], hold_state: str) -> str:
 
 
 def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
-    """The job id of the hold that replaces ``t.job``: queued here unless another cut run queued it first."""
+    """The job id of the hold that replaces ``t.job`` for ``holder``: queued here unless their other cut run did."""
     with _locked() as table:
-        if t.job in table["holds"]:
-            return table["holds"][t.job]
+        if (queued := table["holds"].get(f"{t.job}:{holder}")) is not None:
+            return queued
         args = ["start", "--no-stage"]
         if rec.get("partition"):
             args += ["--partition", rec["partition"]]
@@ -188,7 +188,7 @@ def replacement(t: ev.Target, rec: dict[str, str], holder: str) -> str:
         found = SUBMITTED.search(out.stdout + out.stderr)
         if out.returncode != 0 or not found:
             raise SystemExit(f"[resume] could not queue a hold to replace job {t.job} on {t.pool}")
-        table["holds"][t.job] = found[1]
+        table["holds"][f"{t.job}:{holder}"] = found[1]
         table["owners"][f"{t.pool}:{found[1]}"] = holder
         event(kind="hold_queued", cut_job=t.job, new_job=found[1], cluster=t.pool, holder=holder, **rec)
         print(f"[resume] queued hold {found[1]} on {t.pool} to replace job {t.job}", file=sys.stderr)
@@ -279,10 +279,10 @@ def _resumed(stage_dir: str) -> bool:
         return stage_dir in table["resumed"]
 
 
-def forget(cut_job: str) -> None:
-    """Drop the cut job's replacement record, so the next resume of its runs queues a fresh hold."""
+def forget(cut_job: str, holder: str) -> None:
+    """Drop ``holder``'s replacement record for the cut job, so the next resume of their runs queues a fresh hold."""
     with _locked() as table:
-        table["holds"].pop(cut_job, None)
+        table["holds"].pop(f"{cut_job}:{holder}", None)
 
 
 SLURM_LIVE = {"PENDING", "CONFIGURING", "RUNNING", "COMPLETING", "SUSPENDED", "REQUEUED", "REQUEUE_HOLD", "RESIZING"}
@@ -374,10 +374,11 @@ def _resume(
             return new
         print(f"[resume] {label}: falling back to a replacement hold", file=sys.stderr)
     new_job = replacement(stage.t, rec, holder)
+    print(f"[resume] {label}: waiting for {holder}'s hold {new_job} on {stage.t.pool} to start", file=sys.stderr)
     try:
         node = wait_running(stage.t, new_job, holder)
     except SystemExit as e:
-        forget(stage.t.job)
+        forget(stage.t.job, holder)
         _leave_pending(stage, new_job)
         event(kind="resume_failed", label=label, holder=holder, cut_job=stage.t.job, new_job=new_job, why=str(e))
         print(f"{e}; `pls run --watch --holder {holder}` on the run queues a fresh one", file=sys.stderr)
