@@ -100,6 +100,45 @@ class ReplacementTest(StateTest):
         self.assertEqual(self.events()[0]["kind"], "hold_queued")
         self.assertEqual(resume.owners("horizon"), {"105901": "Kick"}, "the hold it queued is the queuer's own")
 
+    def test_bare_replacement_records_are_rekeyed_by_their_runs_holder(self) -> None:
+        def row(job: str, holder: str, gpu: int) -> dict:  # a live pending row's shape (11-29 store)
+            return {
+                "holder": holder,
+                "pool": "horizon",
+                "host": "c122-022",
+                "gpu": gpu,
+                "job": job,
+                "uuid": f"GPU-{gpu}",
+            }
+
+        resume.REPLACEMENTS.write_text(json.dumps({
+            "holds": {"106404": "110615", "105796": "110315", "109491": "112569", "107936:Kick": "111313"},
+            "pending": {"/w/a": row("106404", "Latent policy training", 1), "/w/b": row("106404", "Latent policy training", 2),
+                        "/w/c": row("109491", "Latent policy training", 0), "/w/d": row("109491", "Baseline", 3)},
+            "resumed": {},
+        }))  # fmt: skip
+        with mock.patch("sys.stderr") as err, resume._locked() as table:
+            holds = dict(table["holds"])
+        self.assertEqual(
+            holds, {"106404:Latent policy training": "110615", "109491": "112569", "107936:Kick": "111313"}
+        )
+        self.assertIn("left unassigned", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_another_holders_cut_runs_on_the_same_hold_queue_their_own(self) -> None:
+        jobs = iter(["105901", "105902"])
+
+        def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(
+                cmd, 0, "", f"Submitted sentinel job {next(jobs) if 'start' in cmd else 0}\n"
+            )
+
+        rec = {"state": "TIMEOUT", "partition": "gpu", "timelimit": "2-00:00:00", "nodes": "c101-001"}
+        with mock.patch.object(resume.subprocess, "run", run):
+            kick = resume.replacement(_stage().t, rec, "Kick")
+            other = resume.replacement(_stage(gpu=3).t, rec, "Other")
+        self.assertEqual((kick, other), ("105901", "105902"), "never a hold another session queued")
+        self.assertEqual(resume.owners("horizon"), {"105901": "Kick", "105902": "Other"})
+
     def test_the_job_id_is_cluster_devs_own_line_not_an_earlier_number(self) -> None:
         banner = "Welcome to Horizon. Allocation balance: 1234567 SU, 20261125.\n"
 
@@ -246,7 +285,7 @@ class AfterCutTest(StateTest):
 
     def test_a_replacement_that_ends_unused_is_forgotten_and_reported(self) -> None:
         with resume._locked() as table:
-            table["holds"]["100"] = "105901"
+            table["holds"]["100:Kick"] = "105901"
 
         def ended(t: ev.Target, job: str, holder: str) -> str:
             raise SystemExit("[resume] replacement hold 105901 ended before it ran")
