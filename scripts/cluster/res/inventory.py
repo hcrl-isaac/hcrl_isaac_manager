@@ -275,8 +275,8 @@ def cmd_add(argv: list[str]) -> None:
     ap.add_argument(
         "--recorder-root",
         metavar="DIR",
-        help="ssh, with --render: the Isaac Lab install root on every host that `pls run --detach -- train ... --video"
-        " async` starts its run's recorder from",
+        help="ssh: the Isaac Lab install root on every host that `pls run --detach -- train ... --video async` starts"
+        " its run's recorder from (RTX-filmed with --render, else viser)",
     )
     ap.add_argument("--min-free-disk-gb", type=float, help="ssh: refuse to stage when scratch has less disk free (GB)")
     ap.add_argument("--max-hours", type=float, help="ssh: the longest a run may last; runs without --timeout get it")
@@ -299,8 +299,6 @@ def cmd_add(argv: list[str]) -> None:
         if args.render:
             settings["render"] = True
         if args.recorder_root:
-            if not args.render:
-                ap.error("--recorder-root needs --render: a recorder films Kit's RTX viewport")
             settings["recorder_root"] = args.recorder_root
         for key, val in (("min_free_disk_gb", args.min_free_disk_gb), ("max_hours", args.max_hours)):
             if val is not None:
