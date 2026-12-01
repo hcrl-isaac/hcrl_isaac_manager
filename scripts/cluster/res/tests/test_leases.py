@@ -700,6 +700,40 @@ class CommandTest(CommandBase):
         self.assertEqual(ns.reused, {first.id})
         self.assertEqual([x.id for x in self.leases()], [first.id])
 
+    def test_joining_ones_own_busy_lease_still_needs_min_free_gb(self) -> None:
+        self.claim("mckennie:2", share=True, min_free_gb=10)
+        with self.assertRaises(SystemExit) as ctx:
+            self.claim("mckennie:2", share=True, min_free_gb=100)
+        self.assertIn("under --min-free-gb", str(ctx.exception.code))
+        self.assertEqual(len(self.leases()), 1)
+
+    def test_a_joined_lease_outlives_the_run_that_claimed_it(self) -> None:
+        """Two runs on one fresh lease: the claimer ends first and keeps it while the joiner lives, then it goes."""
+        import evaluate as ev
+
+        self.claim("mckennie:0")
+        [lease] = self.leases()
+        with mock.patch.object(ls, "pls_run_live", lambda pid: True), contextlib.redirect_stderr(io.StringIO()):
+            ev._set_joined([lease.id], add=True)
+            self.assertEqual(ev._release_claimed([lease.id], ""), {lease.id})
+            self.assertEqual([x.id for x in self.leases()], [lease.id])
+            ev._set_joined([lease.id], add=False)
+            self.assertEqual(ev._release_claimed([lease.id], ""), set())
+        self.assertEqual(self.leases(), [])
+
+    def test_a_detached_joiners_stage_keeps_the_lease_but_the_runs_own_does_not(self) -> None:
+        import evaluate as ev
+
+        self.claim("mckennie:0")
+        [lease] = self.leases()
+        with ls.locked_store() as leases:
+            leases[0].stages, leases[0].stage = ["/s/mine", "/s/other"], "/s/other"
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ev._release_claimed([lease.id], "/s/mine"), {lease.id})
+            with ls.locked_store() as leases:
+                leases[0].stages, leases[0].stage = ["/s/mine"], "/s/mine"
+            self.assertEqual(ev._release_claimed([lease.id], "/s/mine"), set())
+
     def test_share_never_takes_a_card_another_session_leased(self) -> None:
         self.claim("mckennie:2", share=True, min_free_gb=10)
         with self.assertRaises(SystemExit) as ctx:

@@ -461,6 +461,11 @@ def _choose(
         card, rep = _named(spec, seen)
         key = ls.card_key(card)
         mine_already = key in taken and taken[key].holder == args.holder
+        if mine_already and share and card.state != "free" and card.mem_total - card.mem_used < need:
+            free_gb = (card.mem_total - card.mem_used) / 1024
+            raise Busy(
+                f"[res] {spec} has {free_gb:.1f} GB free, under --min-free-gb {args.min_free_gb:g}; nothing claimed"
+            )
         if key in yielding or (mine_already and share):  # sharing joins the caller's lease, even one just taken
             if key not in {ls.card_key(c) for c, _ in chosen}:
                 chosen.append((card, rep))

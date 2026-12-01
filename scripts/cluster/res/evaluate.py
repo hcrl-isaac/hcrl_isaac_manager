@@ -1967,6 +1967,39 @@ def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | 
     return repo, rel
 
 
+def _release_claimed(lease_ids: list[str], own_dir: str) -> set[str]:
+    """Release the leases a finished run claimed, keeping any another run joined (live, or detached on its stage).
+
+    Args:
+        lease_ids: The leases the run claimed.
+        own_dir: The run's own stage dir, which does not count as another run.
+
+    Returns:
+        The ids kept for the other runs on them.
+    """
+    with ls.locked_store() as leases:
+        held = {
+            x.id for x in leases if x.id in lease_ids and (ls.joiners_live(x) or ({*x.stages, x.stage} - {"", own_dir}))
+        }
+        leases[:] = [x for x in leases if x.id not in set(lease_ids) - held]
+    if released := [i for i in lease_ids if i not in held]:
+        print(f"[res] released {', '.join(released)}", file=sys.stderr)
+    if held:
+        print(f"[res] KEPT lease(s) {', '.join(sorted(held))} for the other runs on them", file=sys.stderr)
+    return held
+
+
+def _set_joined(lease_ids: list[str], add: bool) -> None:
+    """Note this `pls run` on (or take it off) the leases it runs on beside another run, so theirs keep them held."""
+    if not lease_ids:
+        return
+    pid = os.getpid()
+    with ls.locked_store() as leases:
+        for lease in leases:
+            if lease.id in lease_ids:
+                lease.joined = [p for p in lease.joined if p != pid and ls.pls_run_live(p)] + ([pid] if add else [])
+
+
 def _record_stage(lease_id: str, stage_dir: str, note: str = "") -> None:
     """Note the detached run's stage on its lease, beside any earlier ones, so `pls run --stop <lease>` finds them all.
 
@@ -2378,6 +2411,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             pool, job, uuid = None, card.job, card.uuid
         else:
             pool, uuid = next(p for p in pools if p.name == rep.pool.split("/")[0]), card.uuid
+    # a run on a lease another run may hold too: note it there, so that run's end does not release the card under it
+    joins = sorted(reused | ({args.lease} if args.lease and not args.cpus else set()))
+    _set_joined(joins, add=True)
     rc, stage, detached, staging, slot = 1, None, False, None, None
     handlers = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
@@ -2527,6 +2563,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             staging.stop()
         for sig, old in handlers.items():
             signal.signal(sig, old)
+        _set_joined(joins, add=False)  # a detached run's recorded stage keeps the lease from here
         if detached:  # the run owns its stage and lease now
             sys.exit(rc)
         gone = True
@@ -2542,9 +2579,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 print(f"[res] FAILED with status {rc}; log at {where}:{stage.dir}/log", file=sys.stderr)
         mine = [x.id for x in (taken, *extra) if x is not None and x.id not in reused]
         if mine and gone:
-            with ls.locked_store() as leases:
-                leases[:] = [x for x in leases if x.id not in mine]
-            print(f"[res] released {', '.join(mine)}", file=sys.stderr)
+            _release_claimed(mine, stage.dir if stage is not None else "")
         elif mine:
             print(
                 f"[res] KEPT lease(s) {', '.join(mine)}: the run may still hold the cards; release them once it is gone",
