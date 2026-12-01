@@ -56,6 +56,14 @@ check "and FAILED when its status is nonzero" '[ "$rc" = 1 ] && case $out in *"e
 printf 'Learning iteration 10/4000\n' > "$T/early.log"; echo 0 > "$T/early.status"
 out="$(watch_s "$T/early.log" "$T/early.status" 4000)"; rc=$?
 check "a run that exits 0 short of its target is FAILED" '[ "$rc" = 1 ] && case $out in *short*) true ;; *) false ;; esac'
+# target 0 names a run with no iterations to count: its status file alone decides
+printf '[recorder] Sweeping 1 tagged run(s)\n[INFO] Logged eval for checkpoint iteration 800.\n' > "$T/rec.log"
+echo 0 > "$T/rec.status"
+out="$(watch_s "$T/rec.log" "$T/rec.status" 0)"; rc=$?
+check "a target-0 run that exits 0 without iteration lines is finished" '[ "$rc" = 0 ] && case $out in *finished*) true ;; *) false ;; esac'
+echo 1 > "$T/rec.status"
+out="$(watch_s "$T/rec.log" "$T/rec.status" 0)"; rc=$?
+check "and FAILED when it exits nonzero" '[ "$rc" = 1 ] && case $out in *"exited 1"*) true ;; *) false ;; esac'
 
 # Kit's pip-env race at boot prints a chained traceback on every rank of a healthy run (amd-rtx BFM-Zero retrain)
 pipapi='[default3]:Traceback (most recent call last):
