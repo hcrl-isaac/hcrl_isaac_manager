@@ -192,6 +192,7 @@ class AfterCutTest(StateTest):
         stop: str | None = None,
         own: str = "",
         started: bool = True,
+        on_hold: str = "",
     ) -> tuple[ev.Stage | None, list[list[str]]]:
         files = {"status": None, "stop": stop, "pls_argv.json": json.dumps(ARGV), "resumes": resumes,
                  "log": "https://wandb.ai/e/p/runs/abc Learning iteration 1450/2000"}  # fmt: skip
@@ -223,7 +224,7 @@ class AfterCutTest(StateTest):
             # the run's W&B config recorded Newton
             mock.patch.object(resume.move, "keep_physics", lambda args, url: [*args, "physics=newton_mjwarp"]),
             mock.patch.object(resume, "replacement", queue),
-            mock.patch.object(resume, "free_own_card", lambda t, holder: own),
+            mock.patch.object(resume, "free_own_card", lambda t, holder, job="", prefer=-1: on_hold if job else own),
             mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder: "c102-007")),
             mock.patch.object(resume.move, "pin_code", lambda st, tag: ("kick", [])),
             mock.patch.object(resume.move, "confirm", lambda st, past, deadline: confirm),
@@ -241,6 +242,11 @@ class AfterCutTest(StateTest):
         new = resume.after_cut(_stage(), "Kick", "lease/abc")
         self.written = written
         return new, launched
+
+    def test_a_cut_run_takes_the_free_card_its_replacement_hold_offers(self) -> None:
+        _, [cmd] = self.run_cut(on_hold="c102-007:105901:0")
+        head = cmd[: cmd.index("--")]
+        self.assertEqual(head[head.index("--on") + 1], "c102-007:105901:0", "a sibling run leases index 2 there")
 
     def test_a_cut_run_relaunches_on_the_same_card_of_the_new_hold_from_its_newest_checkpoint(self) -> None:
         new, [cmd] = self.run_cut()
@@ -421,6 +427,21 @@ class OwnCardTest(StateTest):
     @staticmethod
     def card(host: str, gpu: int, job: str, state: str = "free") -> Card:
         return Card("horizon", host, gpu, "GH200", 0, 97000, 0, state=state, job=job, uuid=f"GPU-{host}-{gpu}")
+
+    def test_on_its_replacement_hold_a_run_keeps_its_index_when_free_else_takes_an_unleased_card(self) -> None:
+        """Runs cut together share one replacement: a sibling already leases the cut run's index there."""
+        card = self.card
+        self.leases()
+        cards = [card("c124-004", 0, "114654"), card("c124-004", 2, "114654"), card("c124-004", 3, "114654")]
+        with (
+            mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: ""),
+        ):
+            self.assertEqual(resume.free_own_card(_stage().t, "Kick", job="114654", prefer=2), "c124-004:114654:2")
+            with resume.ls.locked_store() as store:
+                store.append(resume.ls.Lease("cf5543", "GPU-c124-004-2", "c124-004:2", "horizon (horizon)", "Kick",
+                                             job="114654"))  # fmt: skip
+            self.assertEqual(resume.free_own_card(_stage().t, "Kick", job="114654", prefer=2), "c124-004:114654:0")
 
     def test_only_a_free_unleased_card_of_the_holders_own_other_hold_is_picked(self) -> None:
         card = self.card
