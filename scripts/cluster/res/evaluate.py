@@ -2204,6 +2204,12 @@ def cmd_stop(lease_id: str, holder: str, pools: list[Pool], only: str = "", keep
         ours = set(stage_dirs)
         runs = {x.id: set(x.stages) or ({x.stage} - {""}) for x in leases}
         ids = [lease_id, *(x.id for x in leases if x.id != lease_id and runs[x.id] and runs[x.id] <= ours)]
+        joined = [p for x in leases if x.id == lease_id for p in ls.joiners_live(x)]
+        if joined and not keep_lease:  # a foreground run that joined the lease still runs on its card
+            for x in leases:
+                if x.id == lease_id:
+                    x.stages, x.stage = [], ""
+            ids = [i for i in ids if i != lease_id]
         if keep_lease:  # held, with no run recorded: the holder's next launch on the card finds it free
             now = time.time()  # the relaunch gets a full idle window from here
             for x in leases:
@@ -2217,7 +2223,10 @@ def cmd_stop(lease_id: str, holder: str, pools: list[Pool], only: str = "", keep
             f"[res] KEPT lease(s) {', '.join(ids)} for your next run: `pls run --on lease:{lease_id}`", file=sys.stderr
         )
     else:
-        print(f"[res] released {', '.join(ids)}", file=sys.stderr)
+        if joined:
+            print(f"[res] KEPT lease {lease_id} for the run that joined it (pls run {joined[0]})", file=sys.stderr)
+        if ids:
+            print(f"[res] released {', '.join(ids)}", file=sys.stderr)
     return 0
 
 
