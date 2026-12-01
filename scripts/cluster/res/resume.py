@@ -259,11 +259,17 @@ def prune_owners(t: ev.Target) -> None:
                 table["owners"].pop(f"{t.pool}:{job}", None)
 
 
-def free_own_card(t: ev.Target, holder: str) -> str:
+def free_own_card(t: ev.Target, holder: str, job: str = "", prefer: int = -1) -> str:
     """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
 
     A hold is ``holder``'s when it is recorded as theirs, whoever else leases cards on it. An unrecorded hold is
     theirs only when every lease on it is, since another session's free cards there may be that session's plan.
+
+    Args:
+        t: The cut run's target.
+        holder: The holder resuming it.
+        job: Only this hold (the run's replacement), when given.
+        prefer: The card index to take when it is free there.
     """
     pools = [p for p in res.load_pools() if p.name == t.pool]
     if not pools:
@@ -277,8 +283,9 @@ def free_own_card(t: ev.Target, holder: str) -> str:
     prune_owners(t)
     recorded = owners(t.pool)
     unrecorded = {job for job, who in holders.items() if who == {holder} and job not in recorded}
-    mine = ({job for job, who in recorded.items() if who == holder} | unrecorded) - {t.job}
+    mine = {job} if job else ({j for j, who in recorded.items() if who == holder} | unrecorded) - {t.job}
     taken = ls.by_card(leases)
+    found = []
     for r in res.probe_all(pools):
         if r.error:
             continue
@@ -287,8 +294,9 @@ def free_own_card(t: ev.Target, holder: str) -> str:
             if c.job not in mine or c.state != "free" or c.unusable or key in taken:
                 continue
             if (claim := ls.covering(reservations, key, r.pool)) is None or claim.holder == holder:
-                return f"{c.host}:{c.job}:{c.index}"
-    return ""
+                found.append(c)
+    found.sort(key=lambda c: c.index != prefer)
+    return f"{found[0].host}:{found[0].job}:{found[0].index}" if found else ""
 
 
 def _resumed(stage_dir: str) -> bool:
@@ -405,7 +413,9 @@ def _resume(
         print(f"[resume] {label}: not resumed: stopped on purpose while hold {new_job} queued", file=sys.stderr)
         event(kind="resume_refused", label=label, holder=holder, new_job=new_job, why="stopped while its hold queued")
         return None
-    on = f"{node}:{new_job}" if gpus > 1 else f"{node}:{new_job}:{stage.t.gpu}"
+    # runs cut together share one replacement hold: each takes a card no other run there leases yet
+    picked = "" if gpus > 1 else free_own_card(stage.t, holder, job=new_job, prefer=stage.t.gpu)
+    on = f"{node}:{new_job}" if gpus > 1 else picked or f"{node}:{new_job}:{stage.t.gpu}"
     return _pinned(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, True)
 
 
