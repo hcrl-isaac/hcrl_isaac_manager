@@ -460,11 +460,12 @@ def _choose(
     for spec in dict.fromkeys(args.cards):
         card, rep = _named(spec, seen)
         key = ls.card_key(card)
-        if key in yielding:
+        mine_already = key in taken and taken[key].holder == args.holder
+        if key in yielding or (mine_already and share):  # sharing joins the caller's lease, even one just taken
             if key not in {ls.card_key(c) for c, _ in chosen}:
                 chosen.append((card, rep))
             continue
-        if key in taken and taken[key].holder == args.holder:  # never frees by waiting: say how to use it
+        if mine_already:  # never frees by waiting: say how to use it
             sys.exit(f"[res] {spec} is already yours; nothing claimed. Run on it with `--on lease:{taken[key].id}`")
         if key in taken and not (share and taken[key].open):
             how = (
@@ -594,7 +595,8 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                 for c, r in chosen:
                     key = ls.card_key(c)
                     res_ = ls.covering(reservations, key, r.pool)
-                    if key in own:  # the caller's own lease: run on it as is, and leave it held afterwards
+                    if key in own or (key in by_key and by_key[key].holder == args.holder):
+                        # the caller's own lease: run on it as is, and leave it held afterwards
                         lease = by_key[key]
                         args.reused.add(lease.id)
                     elif key in yielding:  # preempt: the yielding lease moves to the priority holder

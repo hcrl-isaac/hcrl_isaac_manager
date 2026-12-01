@@ -686,6 +686,20 @@ class CommandTest(CommandBase):
             self.claim(any=True, share=True, min_free_gb=10)
         self.assertEqual(self.stored(), [])
 
+    def test_share_joins_the_holders_own_lease_before_any_run_uses_it(self) -> None:
+        """Parallel launches to one card: the second's --share joins the lease the first just took, not refuse."""
+        self.claim("mckennie:0")
+        [first] = self.leases()
+        with self.assertRaises(SystemExit) as ctx:
+            self.claim("mckennie:0")
+        self.assertIn("already yours", str(ctx.exception.code))
+        ns = argparse.Namespace(cards=["mckennie:0"], any=False, count=1, min_free_gb=10, pool=None, holder="s",
+                                note="", for_=0.0, share=True)  # fmt: skip
+        [(lease, _, _)] = res.claim(ns, self.pools)[0]
+        self.assertEqual(lease.id, first.id)
+        self.assertEqual(ns.reused, {first.id})
+        self.assertEqual([x.id for x in self.leases()], [first.id])
+
     def test_share_never_takes_a_card_another_session_leased(self) -> None:
         self.claim("mckennie:2", share=True, min_free_gb=10)
         with self.assertRaises(SystemExit) as ctx:
