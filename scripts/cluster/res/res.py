@@ -579,10 +579,13 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
     reports = probe_all(select_pools(pools, args.pool))
     seen = [(c, r) for r in reports for c in r.cards]
     if not getattr(args, "any", False) and any(r.error or r.partial for r in reports):
-        hosts = {(c.host, str(c.index)) for c, _ in seen}
         for spec in args.cards:
             parts = spec.split(":")
-            if len(parts) in (2, 3) and (parts[0], parts[-1]) not in hosts:
+            job = parts[1] if len(parts) == 3 else None
+            listed = any(
+                c.host == parts[0] and str(c.index) == parts[-1] and (job is None or c.job == job) for c, _ in seen
+            )
+            if len(parts) in (2, 3) and not listed:
                 bad = ", ".join(r.pool for r in reports if r.error or r.partial)
                 raise Unprobed(f"[res] {spec}: not in this probe, which could not fully read {bad}; nothing claimed")
     windows = lease_windows()

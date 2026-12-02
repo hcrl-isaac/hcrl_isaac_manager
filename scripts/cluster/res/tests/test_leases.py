@@ -645,6 +645,24 @@ class CommandTest(CommandBase):
         self.assertIn("probing again", err.getvalue())
         self.assertEqual(self.stored(), ["mckennie:0"])
 
+    def test_the_same_index_under_another_job_does_not_count_as_probed(self) -> None:
+        """A partial probe listed job 1's card 0 on the host; the wanted card 0 of job 2 is still unread."""
+        probes = []
+
+        def probe(pools: list) -> list:
+            probes.append(1)
+            if len(probes) == 1:
+                rep = report(card(host="gpub1", index=0, job="1"), label="horizon (horizon)")
+                rep.partial = True
+                return [rep]
+            return [report(card(host="gpub1", index=0, job="1"), card(host="gpub1", index=0, job="2"))]
+
+        res.probe_all = probe
+        with mock.patch.object(res.time, "sleep"), contextlib.redirect_stderr(io.StringIO()):
+            self.claim("gpub1:2:0")
+        self.assertEqual(len(probes), 2)
+        self.assertEqual(len(self.stored()), 1)
+
     def test_a_card_no_probe_can_read_is_refused_after_the_retries(self) -> None:
         res.probe_all = lambda pools: [report(label="larg/mckennie", error="ssh timed out")]
         with (
