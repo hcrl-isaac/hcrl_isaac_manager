@@ -101,10 +101,10 @@ class RecorderTest(unittest.TestCase):
 
     def _own(self, kind: str) -> SimpleNamespace:
         own = _stage(kind)
-        own.t.gpu = 2
+        own.t.gpu, own.t.pool, own.t.job = 2, "horizon", "115102"
         return own
 
-    def _arm_own(self, own: SimpleNamespace, lease: str) -> tuple[tuple, list]:
+    def _arm_own(self, own: SimpleNamespace, lease: str, free: float = 40.0) -> tuple[tuple, list]:
         calls = []
 
         def launch(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
@@ -115,6 +115,7 @@ class RecorderTest(unittest.TestCase):
 
         with (
             mock.patch.object(follow, "_stage_lease", lambda d, h: lease),
+            mock.patch.object(follow, "free_gb", lambda st, pools: free),
             mock.patch("evaluate.Stage", lambda t: SimpleNamespace(t=t, dir="")),
         ):
             return follow.arm_recorder("e/p/r", "S", "kick", self.POOLS, launch, alive=lambda st: "ok", own=own), calls
@@ -128,6 +129,19 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--video_format") + 1], "viser")
         self.assertEqual(cmd[cmd.index("--wt") + 1], "kick")
         self.assertNotIn("--root", cmd)
+
+    def test_a_training_card_short_of_room_gets_no_recorder_and_says_why(self) -> None:
+        for free, said in ((3.5, "has 3.5 GB free, under the 6 GB"), (-1.0, "could not be read, under the 6 GB")):
+            (on, why), calls = self._arm_own(self._own("slurm"), "ab12cd", free=free)
+            self.assertEqual(on, "")
+            self.assertIn(said, why)
+            self.assertFalse(any("--lease" in c for c in calls), "nothing is launched beside the run")
+
+    def test_a_pool_sets_its_own_floor(self) -> None:
+        pools = [*self.POOLS, Pool("horizon", "slurm", {"recorder_own_gb": 3})]
+        with mock.patch.object(type(self), "POOLS", pools):
+            (on, _), _ = self._arm_own(self._own("slurm"), "ab12cd", free=3.5)
+        self.assertIn("its own card", on)
 
     def test_a_box_run_or_one_with_no_recorded_lease_gets_no_own_card_recorder(self) -> None:
         for own, lease in ((self._own("ssh"), "ab12cd"), (self._own("slurm"), "")):

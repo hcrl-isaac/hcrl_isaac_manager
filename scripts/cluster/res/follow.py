@@ -31,6 +31,7 @@ WANDB_RUN = re.compile(r"https://\S+?/([^\s/]+)/([^\s/]+)/runs/(\w+)")
 START_S = 2400  # a first .sif copy, Kit's boot and asset imports all come before the first iteration
 POLL_S = 20
 RECORDER_GB = 12  # free memory one recorder's render worker (one env, RTX) needs on a shared card
+OWN_RECORDER_GB = 6  # free memory a viser recorder needs beside the run it follows: twice the largest seen (2.7)
 RECORDER = "hcrl_isaaclab:scripts/video_recorder.py"
 RECORDER_KIT = "--kit_args=--/renderer/multiGpu/enabled=false"
 RECORDER_START_S = 300  # the recorder's runner starts no Kit: its first W&B sweep comes within a minute or two
@@ -155,6 +156,13 @@ def arm_recorder(
         why = f"the one started on {host}:gpu{gpu} (stage {stage_dir}) died: {verdict}"
         print(f"[res] RECORDER FAILED on {pool.name}: {why}", file=sys.stderr)
     lease = _stage_lease(own.dir, holder) if own is not None and own.t.kind == "slurm" else ""
+    if lease:  # an out-of-memory card would take the training run down with the recorder: check its room first
+        floor = next((p.settings.get("recorder_own_gb") for p in pools if p.name == own.t.pool), None)
+        need, free = float(floor or OWN_RECORDER_GB), free_gb(own, pools)
+        if free < need:
+            got = "could not be read" if free < 0 else f"has {free:.1f} GB free"
+            why = f"{why}, and its own card {got}, under the {need:g} GB a recorder needs beside the run"
+            lease = ""
     if lease:  # no pool had room: the run's own card has, and a viser recorder there needs no RTX
         cmd = [sys.executable, str(HERE / "evaluate.py"), "--lease", lease, "--holder", holder, "--detach"]
         cmd += [*(["--wt", wt] if wt else []), RECORDER, "--", "--mode", "async", "--follow", "--only_run", run_id]
@@ -171,6 +179,18 @@ def arm_recorder(
             why = f"the one started on its own card (stage {rec.dir}) died: {verdict}"
             print(f"[res] RECORDER FAILED on the run's own card: {why}", file=sys.stderr)
     return "", why
+
+
+def free_gb(stage: Stage, pools: list) -> float:
+    """Free GB on the card ``stage``'s run is on, from a fresh probe of its pool (-1 when the card is not listed)."""
+    import res
+
+    t = stage.t
+    for r in res.probe_all([p for p in pools if p.name == t.pool]):
+        for c in r.cards:
+            if c.host == t.host and c.index == t.gpu and (not t.job or c.job == t.job):
+                return (c.mem_total - c.mem_used) / 1024
+    return -1.0
 
 
 def _stage_lease(stage_dir: str, holder: str) -> str:
