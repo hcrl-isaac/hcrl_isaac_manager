@@ -99,6 +99,42 @@ class RecorderTest(unittest.TestCase):
 
         return follow.arm_recorder("e/p/r", "S", wt, self.POOLS, launch, alive=lambda st: next(said))
 
+    def _own(self, kind: str) -> SimpleNamespace:
+        own = _stage(kind)
+        own.t.gpu = 2
+        return own
+
+    def _arm_own(self, own: SimpleNamespace, lease: str) -> tuple[tuple, list]:
+        calls = []
+
+        def launch(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+            calls.append(cmd)
+            if "--lease" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "", "[res] started detached on box:gpu2 (stage /w/rec)\n")
+            return subprocess.CompletedProcess(cmd, 1, "", "[res] no free card\n")
+
+        with (
+            mock.patch.object(follow, "_stage_lease", lambda d, h: lease),
+            mock.patch("evaluate.Stage", lambda t: SimpleNamespace(t=t, dir="")),
+        ):
+            return follow.arm_recorder("e/p/r", "S", "kick", self.POOLS, launch, alive=lambda st: "ok", own=own), calls
+
+    def test_with_no_pool_free_a_slurm_runs_recorder_rides_its_own_card_as_viser(self) -> None:
+        (on, where), calls = self._arm_own(self._own("slurm"), "ab12cd")
+        self.assertEqual(where, "/w/rec")
+        self.assertIn("its own card (box:gpu2, lease ab12cd)", on)
+        cmd = calls[-1]
+        self.assertEqual(cmd[cmd.index("--lease") + 1], "ab12cd")
+        self.assertEqual(cmd[cmd.index("--video_format") + 1], "viser")
+        self.assertEqual(cmd[cmd.index("--wt") + 1], "kick")
+        self.assertNotIn("--root", cmd)
+
+    def test_a_box_run_or_one_with_no_recorded_lease_gets_no_own_card_recorder(self) -> None:
+        for own, lease in ((self._own("ssh"), "ab12cd"), (self._own("slurm"), "")):
+            (on, _), calls = self._arm_own(own, lease)
+            self.assertEqual(on, "")
+            self.assertFalse(any("--lease" in c for c in calls))
+
     def test_it_follows_the_run_on_a_shared_card_of_a_recorder_pool(self) -> None:
         calls = []
         on = self.arm("", [0], calls=calls)
@@ -153,11 +189,11 @@ class RecorderTest(unittest.TestCase):
         stage = _stage()
         Path(stage.dir, follow.RECORDER_FILE).write_text("pending\n")
         self.assertTrue(follow.wants_recorder(stage))
-        with mock.patch.object(follow, "arm_recorder", lambda *a: ("larg-a40", "/var/rec/ab")):
+        with mock.patch.object(follow, "arm_recorder", lambda *a, **k: ("larg-a40", "/var/rec/ab")):
             self.assertTrue(follow.arm_for(stage, "e/p/r", "S", "", []))
         self.assertEqual(Path(stage.dir, follow.RECORDER_FILE).read_text().strip(), "larg-a40 /var/rec/ab")
         self.assertFalse(follow.wants_recorder(stage))
-        with mock.patch.object(follow, "arm_recorder", lambda *a: ("", "no render pool")):
+        with mock.patch.object(follow, "arm_recorder", lambda *a, **k: ("", "no render pool")):
             self.assertFalse(follow.arm_for(stage, "e/p/r", "S", "", []))
 
 
@@ -194,7 +230,7 @@ class AfterLaunchTest(unittest.TestCase):
         self.watched: list = []
         patches = [
             mock.patch.object(follow, "started", lambda st: ("hcrl/kick/ab12cd34", 6000)),
-            mock.patch.object(follow, "arm_recorder", lambda *a: self.armed.append(a) or ("larg-a40", "/rec")),
+            mock.patch.object(follow, "arm_recorder", lambda *a, **k: self.armed.append(a) or ("larg-a40", "/rec")),
             mock.patch.object(follow, "watch", lambda *a, **kw: self.watched.append(a) or 3),
         ]
         for p in patches:
