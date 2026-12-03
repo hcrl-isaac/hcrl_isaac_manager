@@ -31,6 +31,7 @@ WANDB_RUN = re.compile(r"https://\S+?/([^\s/]+)/([^\s/]+)/runs/(\w+)")
 START_S = 2400  # a first .sif copy, Kit's boot and asset imports all come before the first iteration
 POLL_S = 20
 RECORDER_GB = 12  # free memory one recorder's render worker (one env, RTX) needs on a shared card
+OWN_RECORDER_GB = 6  # free memory a viser recorder needs beside the run it follows: twice the largest seen (2.7)
 RECORDER = "hcrl_isaaclab:scripts/video_recorder.py"
 RECORDER_KIT = "--kit_args=--/renderer/multiGpu/enabled=false"
 RECORDER_START_S = 300  # the recorder's runner starts no Kit: its first W&B sweep comes within a minute or two
@@ -114,11 +115,18 @@ def recorder_alive(stage: Stage, deadline_s: float = RECORDER_START_S, poll_s: f
 
 
 def arm_recorder(
-    run: str, holder: str, wt: str, pools: list, launch: Callable = subprocess.run, alive: Callable = recorder_alive
+    run: str,
+    holder: str,
+    wt: str,
+    pools: list,
+    launch: Callable = subprocess.run,
+    alive: Callable = recorder_alive,
+    own: Stage | None = None,
 ) -> tuple[str, str]:
     """Start an async recorder that follows ``run`` into W&B on a shared card of a pool with ``recorder_root``.
 
     Render pools film with RTX; when none can start one, a pool without RTX records viser states, which score alike.
+    When no pool can, a SLURM run's recorder rides the run's own card (``own``, its stage), recording viser states.
 
     Returns:
         ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did.
@@ -147,12 +155,55 @@ def arm_recorder(
             return pool.name, stage_dir
         why = f"the one started on {host}:gpu{gpu} (stage {stage_dir}) died: {verdict}"
         print(f"[res] RECORDER FAILED on {pool.name}: {why}", file=sys.stderr)
+    lease = _stage_lease(own.dir, holder) if own is not None and own.t.kind == "slurm" else ""
+    if lease:  # an out-of-memory card would take the training run down with the recorder: check its room first
+        floor = next((p.settings.get("recorder_own_gb") for p in pools if p.name == own.t.pool), None)
+        need, free = float(floor or OWN_RECORDER_GB), free_gb(own, pools)
+        if free < need:
+            got = "could not be read" if free < 0 else f"has {free:.1f} GB free"
+            why = f"{why}, and its own card {got}, under the {need:g} GB a recorder needs beside the run"
+            lease = ""
+    if lease:  # no pool had room: the run's own card has, and a viser recorder there needs no RTX
+        cmd = [sys.executable, str(HERE / "evaluate.py"), "--lease", lease, "--holder", holder, "--detach"]
+        cmd += [*(["--wt", wt] if wt else []), RECORDER, "--", "--mode", "async", "--follow", "--only_run", run_id]
+        cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", "--video_format", "viser"]
+        out = launch(cmd, capture_output=True, text=True)
+        sys.stderr.write(out.stderr or "")
+        found = RECORDER_STARTED.findall(out.stderr or "")
+        if out.returncode == 0 and found:
+            rec = Stage(own.t)
+            rec.dir = found[-1][2]
+            verdict = alive(rec)
+            if verdict == "ok":
+                return f"its own card ({own.t.host}:gpu{own.t.gpu}, lease {lease})", rec.dir
+            why = f"the one started on its own card (stage {rec.dir}) died: {verdict}"
+            print(f"[res] RECORDER FAILED on the run's own card: {why}", file=sys.stderr)
     return "", why
+
+
+def free_gb(stage: Stage, pools: list) -> float:
+    """Free GB on the card ``stage``'s run is on, from a fresh probe of its pool (-1 when the card is not listed)."""
+    import res
+
+    t = stage.t
+    for r in res.probe_all([p for p in pools if p.name == t.pool]):
+        for c in r.cards:
+            if c.host == t.host and c.index == t.gpu and (not t.job or c.job == t.job):
+                return (c.mem_total - c.mem_used) / 1024
+    return -1.0
+
+
+def _stage_lease(stage_dir: str, holder: str) -> str:
+    """The id of ``holder``'s lease that records the detached run in ``stage_dir``, else ""."""
+    import leases as ls
+
+    with ls.locked_store() as leases:
+        return next((x.id for x in leases if x.holder == holder and stage_dir in (*x.stages, x.stage)), "")
 
 
 def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list) -> bool:
     """Arm ``stage``'s run a recorder and note it in the stage; say loudly when none starts."""
-    on, where = arm_recorder(run, holder, wt, pools)
+    on, where = arm_recorder(run, holder, wt, pools, own=stage)
     if on:
         _probe(stage, f"echo {shlex.quote(f'{on} {where}')} > {shlex.quote(stage.dir)}/{RECORDER_FILE}")
         print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
