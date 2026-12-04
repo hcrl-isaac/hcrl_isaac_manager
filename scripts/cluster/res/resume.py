@@ -31,6 +31,7 @@ CUT_STATES = ("TIMEOUT", "NODE_FAIL", "PREEMPTED")  # sacct states a hold ends i
 MAX_RESUMES = 3  # per run chain, so a run its node keeps killing cannot loop
 PENDING_NOTE_S = 6 * 3600  # a replacement hold still queued this long gets one note with its queue reason
 POLL_S = 60.0
+FREED_POLLS = 5  # polls between looks for a free card on another hold while a replacement queues
 VERIFY_S = 2400.0  # a relaunch boots Kit and loads its checkpoint before its first iteration
 EVENTS = ls.STORE.parent / "events.jsonl"
 REPLACEMENTS = ls.STORE.parent / "replacements.json"
@@ -343,9 +344,18 @@ SLURM_LIVE = {"PENDING", "CONFIGURING", "RUNNING", "COMPLETING", "SUSPENDED", "R
 """sacct states of a job that has not ended: squeue failing to list one says nothing about it."""
 
 
-def wait_running(t: ev.Target, job: str, holder: str, sleep: Callable = time.sleep) -> str:
-    """The node of ``job`` once it runs; notes a long queue once, and exits if the job ends without running."""
-    start, noted = time.monotonic(), False
+class Freed(Exception):  # noqa: N818 (a signal that ends a wait, not an error)
+    """A card freed on another running hold of the holder's while the replacement hold queued."""
+
+
+def wait_running(
+    t: ev.Target, job: str, holder: str, sleep: Callable = time.sleep, freed: Callable[[], str] | None = None
+) -> str:
+    """The node of ``job`` once it runs; notes a long queue once, and exits if the job ends without running.
+
+    Every ``FREED_POLLS`` polls it asks ``freed`` for a card that is free now, and raises :class:`Freed` with it.
+    """
+    start, noted, polls = time.monotonic(), False, 0
     while True:
         out = _login(t, f"squeue -j {shlex.quote(job)} -h -o '%T|%N|%r'").strip()
         state, node, reason = ([*out.split("|"), "", ""])[:3] if out else ("", "", "")
@@ -361,6 +371,9 @@ def wait_running(t: ev.Target, job: str, holder: str, sleep: Callable = time.sle
             print(note, file=sys.stderr)
             event(kind="hold_pending", job=job, cluster=t.pool, reason=reason, holder=holder)
             noted = True
+        polls += 1
+        if freed is not None and polls % FREED_POLLS == 0 and (card := freed()):
+            raise Freed(card)
         sleep(POLL_S)
 
 
@@ -430,8 +443,29 @@ def _resume(
         print(f"[resume] {label}: falling back to a replacement hold", file=sys.stderr)
     new_job = replacement(stage.t, rec, holder)
     print(f"[resume] {label}: waiting for {holder}'s hold {new_job} on {stage.t.pool} to start", file=sys.stderr)
+    tried: set[str] = set()
+    node = ""
+
+    def freed() -> str:  # a card a failed relaunch was tried on is not offered again
+        card = pick_card(stage.t, holder, stage.dir)
+        return "" if card in tried else card
+
     try:
-        node = wait_running(stage.t, new_job, holder)
+        while True:
+            try:
+                node = wait_running(stage.t, new_job, holder, freed=freed if gpus == 1 else None)
+                break
+            except Freed as f:  # a card free now beats the hold still queued
+                card = str(f)
+                if move.read_stage(stage, "stop") is not None:
+                    break
+                print(f"[resume] {label}: card {card} freed on a running hold of {holder}'s while hold {new_job}"
+                      " queued; resuming there", file=sys.stderr)  # fmt: skip
+                new = _pinned(stage, holder, label, rec, done, launch, state, ckpt, card.split(":")[1], card, 1, False)
+                if new is not None or _resumed(stage.dir):
+                    return new
+                tried.add(card)
+                print(f"[resume] {label}: still waiting for hold {new_job}", file=sys.stderr)
     except SystemExit as e:
         forget(stage.t.job, holder)
         _leave_pending(stage, new_job)
