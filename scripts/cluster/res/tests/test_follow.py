@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -232,6 +233,7 @@ class QueueTest(unittest.TestCase):
         self.err = io.StringIO()
         for p in (
             mock.patch("leases.STORE", Path(tmp.name) / "leases.json"),
+            mock.patch("resume.EVENTS", Path(tmp.name) / "events.jsonl"),
             mock.patch("inventory.load_pools", lambda: self.POOLS),
             mock.patch("evaluate.local_workspace", lambda: tmp.name),
             mock.patch("evaluate.local_code", lambda ws, wt: {"ssti_tasks": str(self.repo)}),
@@ -243,6 +245,10 @@ class QueueTest(unittest.TestCase):
 
     def record(self) -> None:
         Path(self.stage.dir, "wandb_config.yaml").write_text(json.dumps({"pls_refs": {"value": self.refs}}))
+
+    def kinds(self) -> list[str]:
+        path = self.repo.parents[1] / "events.jsonl"
+        return [json.loads(x)["kind"] for x in path.read_text().splitlines()] if path.exists() else []
 
     def launches(self, *errs: str) -> contextlib.AbstractContextManager:
         """arm_recorder with evaluate.py answering ``errs`` in turn; notes the code each launch's --wt holds."""
@@ -277,6 +283,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
         self.assertFalse(follow.wants_recorder(self.stage))
         self.assertEqual((self.spawned, self.pinned.exists()), ([], False), "nothing queued or pinned")
+        self.assertEqual(self.kinds(), [], "a recorder that starts at launch is no event")
 
     def test_a_queued_recorder_starts_from_the_code_the_run_ran_after_its_launchs_set_is_gone(self) -> None:
         self.assertFalse(self.arm_for(self.FULL))
@@ -289,12 +296,17 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.code, ["ran"] * 3)
         self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
         self.assertFalse(self.pinned.exists(), "the queue removes its code when it ends")
+        self.assertEqual(self.kinds(), ["recorder_queued", "recorder_started"])
+        self.assertEqual(follow.recorder_note("e/p/r"), "")
 
     def test_a_queue_gives_up_on_a_launch_that_keeps_failing_but_waits_out_full_pools(self) -> None:
         self.arm_for(self.FULL)
         broken = "[res] no Isaac Lab root venv at /r\n"
         rc, sleeps = self.queue(broken, *[self.FULL] * 20, broken, broken)
         self.assertEqual((rc, len(sleeps)), (1, 23))
+        slow = [i for i, s in enumerate(sleeps) if s == follow.FAULT_POLL_S]
+        self.assertEqual(slow, [0, 21, 22], "a failure is retried later than a full pool")
+        self.assertEqual(self.kinds(), ["recorder_queued", "recorder_gave_up"])
         self.assertIn("no Isaac Lab root venv at /r; gave up", self.err.getvalue())
         self.assertFalse(self.pinned.exists())
 
@@ -305,6 +317,32 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.spawned, [])
         self.assertIn("NO RECORDER", self.err.getvalue())
         self.assertIn("uncommitted changes", self.err.getvalue())
+        self.assertIn("uncommitted changes", follow.recorder_note("e/p/r"))
+
+    def test_the_watch_reports_a_recorder_that_gave_up_at_once_and_in_its_last_line(self) -> None:
+        said = []
+
+        def launch(cmd: list[str], env: dict) -> subprocess.CompletedProcess:
+            follow.recorder_event("recorder_gave_up", "e/p/r", "S", why="no venv at /r")
+            end = time.monotonic() + 10
+            while "no venv at /r" not in self.err.getvalue() and time.monotonic() < end:
+                time.sleep(0.01)
+            said.append(self.err.getvalue())
+            return _rc(0)
+
+        with mock.patch.object(follow, "NOTE_POLL_S", 0.01):
+            self.assertEqual(follow.watch(self.stage, "e/p/r", 600, "kick", launch), 0, "training itself finished")
+        self.assertIn("kick: NO RECORDER for e/p/r", said[0], "while it still trains")
+        last = self.err.getvalue().splitlines()[-1]
+        self.assertIn("finished", last)
+        self.assertIn("NO RECORDER for e/p/r", last)
+
+    def test_the_watch_of_a_run_whose_recorder_still_waits_says_so_when_training_ends(self) -> None:
+        follow.recorder_event("recorder_queued", "e/p/r", "S", why=follow.FULL)
+        follow.recorder_event("recorder_gave_up", "e/p/r2", "S", why="another run's")
+        follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
+        self.assertIn("e/p/r's recorder still waits for a card", self.err.getvalue())
+        self.assertNotIn("NO RECORDER", self.err.getvalue())
 
     def test_a_run_has_one_queue_whose_lock_passes_to_its_process(self) -> None:
         procs = []
@@ -361,6 +399,7 @@ class AfterLaunchTest(unittest.TestCase):
         patches = [
             mock.patch.object(follow, "started", lambda st: ("hcrl/kick/ab12cd34", 6000)),
             mock.patch("leases.STORE", Path(self.stage.dir, "leases.json")),
+            mock.patch("resume.EVENTS", Path(self.stage.dir, "events.jsonl")),
             mock.patch.object(follow, "arm_recorder", lambda *a, **k: self.armed.append(a) or ("larg-a40", "/rec")),
             mock.patch.object(follow, "watch", lambda *a, **kw: self.watched.append(a) or 3),
         ]

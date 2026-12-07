@@ -235,6 +235,7 @@ class MoveTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         patches = [
             mock.patch.object(move.ls, "STORE", Path(tmp.name) / "leases.json"),
+            mock.patch("resume.EVENTS", Path(tmp.name) / "events.jsonl"),
             mock.patch.object(move.ev, "_lease_card", lambda i, h, p: ("pool", "host", 0, "", "uuid")),
             mock.patch.object(move.ev, "make_target", lambda *a: SimpleNamespace(kind="ssh")),
             mock.patch.object(move.ev, "Stage", lambda t: SimpleNamespace(t=t, dir="")),

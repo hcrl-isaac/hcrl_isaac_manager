@@ -41,10 +41,12 @@ RECORDER_KIT = "--kit_args=--/renderer/multiGpu/enabled=false"
 RECORDER_START_S = 300  # the recorder's runner starts no Kit: its first W&B sweep comes within a minute or two
 RECORDER_FILE = "recorder"  # in a train run's stage: "pending" until a recorder is confirmed, then "<pool> <stage>"
 QUEUE_POLL_S = 300.0  # between a queued recorder's tries for a card
+FAULT_POLL_S = 3600.0  # the wait after a try that failed for more than a lack of cards: an SSH outage passes
 QUEUE_S = 7 * 86400.0
 MAX_FAULTS = 3  # failures other than a lack of cards before a queue drops a pool
 FULL = "every recorder card is taken"
 NO_POOL = "no pool that can record it sets recorder_root"
+NOTE_POLL_S = 60.0  # between a watch's looks for a recorder that gave up
 SWEPT = re.compile(r"\[recorder\] (Sweeping|No runs tagged|Skipping)")
 RECORDER_STARTED = re.compile(r"started detached on (\S+?):gpu(\d+) \(stage (\S+)\)")
 
@@ -213,6 +215,30 @@ def recorder_turn(run: str) -> Iterator[IO | None]:
         yield f
 
 
+def recorder_event(kind: str, run: str, holder: str, **row: object) -> None:
+    """Log a queued recorder's step (``recorder_queued``, ``recorder_started``, ``recorder_gave_up``)."""
+    import resume
+
+    resume.event(kind=kind, run=run, holder=holder, **row)
+
+
+def recorder_state(run: str) -> dict:
+    """The last recorder event of ``run`` ({} when its recorder never had to wait)."""
+    import resume
+
+    rows = resume.EVENTS.read_text().splitlines() if run and resume.EVENTS.is_file() else []
+    mine = (json.loads(x) for x in reversed(rows) if run in x and '"recorder_' in x)
+    return next((r for r in mine if r.get("run") == run), {})
+
+
+def recorder_note(run: str) -> str:
+    """What a watch says about a recorder that has not started: it gave up, or still waits ("" otherwise)."""
+    last = recorder_state(run)
+    if last.get("kind") == "recorder_gave_up":
+        return f"NO RECORDER for {run}, so its evals and videos are missing: {last.get('why')}"
+    return f"{run}'s recorder still waits for a card" if last.get("kind") == "recorder_queued" else ""
+
+
 def _arm_once(
     stage: Stage, run: str, holder: str, wt: str, pools: list, faults: dict[str, int] | None = None
 ) -> tuple[bool, str]:
@@ -222,6 +248,8 @@ def _arm_once(
         return False, where
     _probe(stage, f"echo {shlex.quote(f'{on} {where}')} > {shlex.quote(stage.dir)}/{RECORDER_FILE}")
     print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
+    if recorder_state(run):
+        recorder_event("recorder_started", run, holder, pool=on, stage=where)
     return True, where
 
 
@@ -255,6 +283,7 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
             pinned, made = _pin_for_queue(stage, run)
             job = {"kind": stage.t.kind, "ssh": stage.t.ssh, "ssh_opts": list(stage.t.ssh_opts), "dir": stage.dir}
             job |= {"run": run, "holder": holder, "wt": pinned, "made": made}
+            recorder_event("recorder_queued", run, holder, why=why, log=log.name)
             # its own session, so it outlives this launch and the training run; its output file carries the lock over
             spawn([sys.executable, str(HERE / "follow.py"), json.dumps(job)], stdin=subprocess.DEVNULL, stdout=log,
                   stderr=log, start_new_session=True)  # fmt: skip
@@ -262,6 +291,7 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
             import move
 
             move.unpin(made)
+            recorder_event("recorder_gave_up", run, holder, why=f"{why}, and none is queued: {e}")
             print(f"[res] NO RECORDER: {why}, and none is queued: {e}. Its evals and videos stay unrecorded until one"
                   f" runs; `pls run --watch --holder {shlex.quote(holder)}` tries again", file=sys.stderr)  # fmt: skip
             return False
@@ -287,14 +317,16 @@ def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = ti
     faults: dict[str, int] = {}
     try:
         while True:
+            before = sum(faults.values())
             armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
             if armed:
                 return 0
             last = last if why in (FULL, NO_POOL) else why
             if why == NO_POOL or clock() >= end:
+                recorder_event("recorder_gave_up", job["run"], job["holder"], why=" | ".join(last.splitlines()))
                 print(f"[res] NO RECORDER for {job['run']}: {last}; gave up", file=sys.stderr, flush=True)
                 return 1
-            sleep(QUEUE_POLL_S)
+            sleep(FAULT_POLL_S if sum(faults.values()) > before else QUEUE_POLL_S)
     finally:
         move.unpin(job["made"])
 
@@ -340,7 +372,22 @@ def _watch_once(stage: Stage, run: str, target: int, label: str, launch: Callabl
     if path := _control_path(stage.t.ssh_opts if stage.t.kind == "slurm" else []):
         env["WATCH_RUN_CONTROL_PATH"] = path
     cmd = ["bash", str(WATCH), *(["--wandb", run] if run else []), *status, label, log, str(target)]
-    return launch(cmd, env=env).returncode
+    ended = threading.Event()
+
+    def say_gave_up() -> None:  # at once, not only when training ends
+        while not ended.wait(NOTE_POLL_S):
+            if recorder_state(run).get("kind") == "recorder_gave_up":
+                print(f"[res] {label}: {recorder_note(run)}", file=sys.stderr, flush=True)
+                return
+
+    threading.Thread(target=say_gave_up, daemon=True).start()
+    try:
+        rc = launch(cmd, env=env).returncode
+    finally:
+        ended.set()
+    if note := recorder_note(run):
+        print(f"[res] {label}: the watch ended ({'finished' if rc == 0 else f'exit {rc}'}); {note}", file=sys.stderr)
+    return rc
 
 
 def _run_name(script_args: list[str], fallback: str) -> str:
