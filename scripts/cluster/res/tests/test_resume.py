@@ -148,6 +148,22 @@ class ReplacementTest(StateTest):
         with mock.patch.object(resume.subprocess, "run", run), mock.patch("sys.stderr"):
             self.assertEqual(resume.replacement(_stage().t, {"state": "TIMEOUT"}, "Kick"), "105901")
 
+    def test_a_card_freed_on_another_hold_ends_the_wait_for_a_queued_one(self) -> None:
+        asked = []
+
+        def freed() -> str:
+            asked.append(1)
+            return "c103-020:107936:2" if len(asked) == 2 else ""
+
+        with (
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: "PENDING|(None)|Priority"),
+            mock.patch("sys.stderr"),
+            self.assertRaises(resume.Freed) as ctx,
+        ):
+            resume.wait_running(_stage().t, "105901", "Kick", sleep=lambda s: None, freed=freed)
+        self.assertEqual(str(ctx.exception), "c103-020:107936:2")
+        self.assertEqual(len(asked), 2, "asked once every FREED_POLLS polls, not every poll")
+
     def test_a_long_queue_is_noted_once(self) -> None:
         answers = iter(["PENDING|(None)|Resources"] * 3 + ["RUNNING|c102-007|None"])
         clock = iter([0, 1, 7 * 3600, 8 * 3600, 9 * 3600, 10 * 3600])
@@ -227,7 +243,7 @@ class AfterCutTest(StateTest):
             mock.patch.object(
                 resume, "free_own_card", lambda t, holder, job="", prefer=-1, skip=frozenset(): on_hold if job else own
             ),
-            mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder: "c102-007")),
+            mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder, **k: "c102-007")),
             mock.patch.object(resume.move, "pin_code", lambda st, tag: ("kick", [])),
             mock.patch.object(resume.move, "confirm", lambda st, past, deadline: confirm),
             mock.patch.object(resume, "_card", lambda stage_dir, holder: (POOL, "c102-007", 2, "105901", "GPU-z")),
@@ -311,7 +327,7 @@ class AfterCutTest(StateTest):
         with resume._locked() as table:
             table["holds"]["100:Kick"] = "105901"
 
-        def ended(t: ev.Target, job: str, holder: str) -> str:
+        def ended(t: ev.Target, job: str, holder: str, **k: object) -> str:
             raise SystemExit("[resume] replacement hold 105901 ended before it ran")
 
         new, launched = self.run_cut(wait=ended)
@@ -334,8 +350,32 @@ class AfterCutTest(StateTest):
         self.assertEqual((new, launched), (None, []))
         self.assertEqual(resume.pending_stages("Kick", [POOL]), [], "decided: not left for every later watch")
 
+    def test_a_run_waiting_on_a_queued_hold_resumes_on_a_card_that_frees_elsewhere(self) -> None:
+        def wait(t: ev.Target, job: str, holder: str, **k: object) -> str:
+            raise resume.Freed("c103-020:107936:2")
+
+        new, [cmd] = self.run_cut(wait=wait)
+        self.assertEqual(new.dir, "/w/new")
+        head = cmd[: cmd.index("--")]
+        self.assertEqual(head[head.index("--on") + 1], "c103-020:107936:2")
+
+    def test_a_failed_relaunch_on_a_freed_card_goes_back_to_waiting_and_skips_that_card(self) -> None:
+        calls = []
+
+        def wait(t: ev.Target, job: str, holder: str, freed: object = None, **k: object) -> str:
+            calls.append(freed)
+            if len(calls) == 1:
+                raise resume.Freed("c103-020:107936:2")
+            return "c102-007"
+
+        new, launched = self.run_cut(wait=wait, own="c103-020:107936:2", started=False)
+        self.assertEqual(len(calls), 2, "it waited again after the freed card's relaunch failed")
+        self.assertEqual(calls[1](), "", "the card it failed on is not offered a second time")
+        self.assertEqual(launched[-1][launched[-1].index("--on") + 1], "c102-007:105901:2", "then the hold ran")
+        self.assertIsNotNone(new)
+
     def test_a_run_stopped_while_its_hold_queued_is_not_relaunched(self) -> None:
-        def stopped_meanwhile(t: ev.Target, job: str, holder: str) -> str:
+        def stopped_meanwhile(t: ev.Target, job: str, holder: str, **k: object) -> str:
             self.files["stop"] = ""  # `pls run --stop` touches an empty stop file
             return "c102-007"
 
@@ -347,7 +387,7 @@ class AfterCutTest(StateTest):
     def test_a_resume_is_pending_while_it_runs_and_cleared_after(self) -> None:
         seen = []
 
-        def wait(t: ev.Target, job: str, holder: str) -> str:
+        def wait(t: ev.Target, job: str, holder: str, **k: object) -> str:
             with resume._locked() as table:
                 rows = dict(table["pending"])
             seen.append((rows, resume.pending_stages("Kick", [POOL])))
