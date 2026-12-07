@@ -146,7 +146,7 @@ def pin_code(stage: ev.Stage, tag: str) -> tuple[str, list[tuple[str, str]]]:
     code = ev.local_code(workspace, refs.get("wt") or "")
     made: list[tuple[str, str]] = []
     for repo, ran in refs.get("repos", {}).items():
-        if repo not in code:  # data and asset repos ship as any launch ships them
+        if repo not in code and not repo.endswith("_robots"):  # data repos are the cluster's shared copy
             continue
         main = str(Path(workspace, "resources", repo))
         path = str(Path(main, "worktrees", tag))

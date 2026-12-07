@@ -1062,7 +1062,7 @@ def stage_tree(t: Target, code: dict[str, str], data: dict[str, str] | None = No
     Args:
         t: The SLURM target.
         code: Repo name -> local checkout or worktree path.
-        data: Asset repo name (``*_robots``) -> worktree path, staged in place of the cluster's shared copy.
+        data: Asset repo name (``*_robots``) -> worktree path or commit, staged in place of the cluster's shared copy.
 
     Returns:
         The tree id (``res-eval-<fingerprint>``) for ``develop exec --tree``.
@@ -1093,6 +1093,44 @@ def stage_tree(t: Target, code: dict[str, str], data: dict[str, str] | None = No
             sys.exit(f"[res] could not reach {t.pool} to check the code tree: {check.stderr.strip()[:200]}")
         print(f"[res] tree {tree} was pruned before the run could use it; staging it again", file=sys.stderr)
     sys.exit(f"[res] the code tree on {t.pool} was removed again before the run; nothing was run")
+
+
+def stale_data(t: Target) -> list[str]:
+    """The data repos' files (``repo/path``) whose content on the cluster differs from this workspace's.
+
+    A tree links to the cluster's one shared copy of these repos, so a run there would load the cluster's version.
+    """
+    main = os.path.join(local_workspace(), "resources")
+    if not any(os.path.isdir(os.path.join(main, repo)) for repo in DATA_REPOS):
+        return []
+    cmd, env = cluster_dev_cmd(t.pool, "", "data", "--check")
+    out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True)
+    if out.returncode != 0:
+        sys.exit(f"[res] could not compare {', '.join(DATA_REPOS)} with {t.pool}'s copy; nothing was run")
+    return [x for x in out.stdout.splitlines() if x.split("/")[0] in DATA_REPOS]
+
+
+def refuse_stale_data(t: Target, keep: bool) -> dict[str, dict]:
+    """Exit when the cluster's shared data differs from this workspace's, unless ``keep`` accepts the cluster's version.
+
+    Returns:
+        Data repo -> this workspace's commit and dirty count, and the files the cluster has another version of.
+    """
+    stale = stale_data(t)
+    if stale and not keep:
+        sys.exit(
+            f"[res] {t.pool}'s shared copy of these files differs from this workspace's, and the run would load it:\n  "
+            + "\n  ".join(stale)
+            + f"\nReplace them for every run there with `pls stage --on {t.pool} data`, or pass --keep-cluster-data if"
+            " this run reads none of them; nothing was run"
+        )
+    main = os.path.join(local_workspace(), "resources")
+    refs = {repo: git_ref(os.path.join(main, repo)) for repo in DATA_REPOS}
+    return {
+        repo: {**ref, "cluster_differs": [x.split("/", 1)[1] for x in stale if x.startswith(repo + "/")]}
+        for repo, ref in refs.items()
+        if ref
+    }
 
 
 def prune_old_trees(t: Target, trees: str, keep: str) -> None:
@@ -1527,7 +1565,14 @@ class Stage:
         if self.t.kind == "slurm":
             # develop stage checks a commit out clean
             ship = {**worktree, **heads}
-            self.tree = stage_tree(self.t, ship, data) if ship or data else ""
+            # an asset repo the set has no worktree of ships at the main checkout's HEAD, as on a box
+            assets = {
+                repo: _head(os.path.join(main, repo))
+                for repo in (sorted(os.listdir(main)) if os.path.isdir(main) else [])
+                if repo.endswith("_robots") and repo not in data and git_ref(os.path.join(main, repo))
+            }
+            self.refs.update({repo: {"commit": head, "dirty": 0} for repo, head in assets.items()})
+            self.tree = stage_tree(self.t, ship, {**assets, **data}) if ship or data or assets else ""
             lines = []
             for repo, src in code.items():
                 if repo in worktree:
@@ -1537,6 +1582,10 @@ class Stage:
                 else:
                     lines.append(f"{repo} {kept}/{repo} (not a git checkout here: the cluster's copy)")
             lines += [f"{repo} {src} {_describe(src)} -> tree {self.tree}" for repo, src in data.items()]
+            lines += [
+                f"{repo} {main}/{repo} {head[:12]} (data, main checkout HEAD) -> tree {self.tree}"
+                for repo, head in assets.items()
+            ]
             return [at(f"/workspace/ext/{repo}", repo) for repo in code], lines
         q = shlex.quote
         res = f"{self.dir}/resources"
@@ -2440,6 +2489,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             check_free_disk(t, pool)
         if t.kind == "ssh" and args.root:
             args.root = resolve_root(t, args.root)
+        shared = refuse_stale_data(t, args.keep_cluster_data) if t.kind == "slurm" and not args.tree else {}
         staging = _LeaseHeartbeat(taken.id if taken is not None else args.lease or "", *(x.id for x in extra)).start()
         stage = Stage(t)
         stage.make()
@@ -2473,6 +2523,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         stage.write("\n".join(manifest) + "\n", "MANIFEST", mode=0o644)
         # the code a run ran, for its W&B config under pls_refs: a replay restages the commits, or --tree reuses the tree
         pls_refs = {"repos": stage.refs, "tree": stage.tree, "wt": args.wt, "root": args.root, "manifest": manifest}
+        if shared:
+            pls_refs["shared_data"] = shared
         stage.write(json.dumps({"pls_refs": {"value": pls_refs}}) + "\n", "wandb_config.yaml", mode=0o644)
         if raw := getattr(args, "raw_argv", None):  # the launch, as `pls run --move` relaunches it
             stage.write(json.dumps(raw) + "\n", "pls_argv.json", mode=0o644)
@@ -2735,6 +2787,11 @@ def parser() -> argparse.ArgumentParser:
         "--allow-dirty",
         action="store_true",
         help="ship a --wt worktree with uncommitted changes (refused by default: a replay restages the recorded commits)",
+    )
+    ev.add_argument(
+        "--keep-cluster-data",
+        action="store_true",
+        help="SLURM: run although the cluster's shared motion_datasets differs from this workspace's (refused by default)",
     )
     ev.add_argument("--wt", default="", help=argparse.SUPPRESS)  # this machine's resources/<repo>/worktrees/<name>
     ev.add_argument(
