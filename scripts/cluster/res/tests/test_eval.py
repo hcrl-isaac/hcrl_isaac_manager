@@ -1175,8 +1175,36 @@ class SlurmEvalTest(Isolated):
         stage = self._stage()
         self._status(stage)
         shared = json.loads((stage / "wandb_config.yaml").read_text())["pls_refs"]["value"]["shared_data"]
-        self.assertEqual(shared["motion_datasets"]["cluster_differs"], ["lafan1/a.pt"])
+        self.assertEqual(shared["motion_datasets"]["cluster_differs"], ["motion_datasets/lafan1/a.pt"])
         self.assertEqual(len(shared["motion_datasets"]["commit"]), 40)
+        self.assertIn("WARNING", out)
+
+    def test_a_relaunch_runs_on_differing_or_unreadable_data_and_warns_only_of_what_is_new(self) -> None:
+        robots = self.main_repo.parent / "hcrl_robots"
+        _git_repo(robots)
+        _git_repo(self.main_repo.parent / "motion_datasets")
+        t = mock.Mock(pool="amd-rtx")
+        for stale, want in (
+            (["motion_datasets/a.pt"], ""),
+            (["motion_datasets/a.pt", "motion_datasets/b.pt"], "motion_datasets/b.pt"),
+            (None, "could not compare"),
+        ):
+            err = io.StringIO()
+            with mock.patch.object(ev, "stale_data", return_value=stale), contextlib.redirect_stderr(err):
+                ev.refuse_stale_data(t, True, ["motion_datasets/a.pt"])
+            self.assertIn(want, err.getvalue())
+            self.assertEqual("WARNING" in err.getvalue(), bool(want))
+            self.assertNotIn("a.pt", err.getvalue())
+        with mock.patch.object(ev, "stale_data", return_value=["motion_datasets/a.pt"]):
+            rc, out = self._eval("--detach", "--keep-cluster-data", "--cluster-assets")
+        self.assertEqual(rc, 0, out)
+        stage = self._stage()
+        self._status(stage)
+        self.assertEqual(ev.stage_tree.call_args.args[2], {}, "no robot repo from here: the cluster's, as it launched")
+        self.assertNotIn(
+            "hcrl_robots", json.loads((stage / "wandb_config.yaml").read_text())["pls_refs"]["value"]["repos"]
+        )
+        self.assertIn("recorded no robot repo commit", out)
 
     def test_a_repo_that_is_not_a_git_checkout_runs_the_clusters_copy(self) -> None:
         """Nothing to ship at a commit: the run uses the cluster's copy, and the MANIFEST says why."""

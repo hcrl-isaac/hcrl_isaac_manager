@@ -1095,8 +1095,8 @@ def stage_tree(t: Target, code: dict[str, str], data: dict[str, str] | None = No
     sys.exit(f"[res] the code tree on {t.pool} was removed again before the run; nothing was run")
 
 
-def stale_data(t: Target) -> list[str]:
-    """The data repos' files (``repo/path``) whose content on the cluster differs from this workspace's.
+def stale_data(t: Target) -> list[str] | None:
+    """The data repos' files (``repo/path``) whose content on the cluster differs from this workspace's; None if unread.
 
     A tree links to the cluster's one shared copy of these repos, so a run there would load the cluster's version.
     """
@@ -1105,29 +1105,42 @@ def stale_data(t: Target) -> list[str]:
         return []
     cmd, env = cluster_dev_cmd(t.pool, "", "data", "--check")
     out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True)
-    if out.returncode != 0:
-        sys.exit(f"[res] could not compare {', '.join(DATA_REPOS)} with {t.pool}'s copy; nothing was run")
-    return [x for x in out.stdout.splitlines() if x.split("/")[0] in DATA_REPOS]
+    return [x for x in out.stdout.splitlines() if x.split("/")[0] in DATA_REPOS] if out.returncode == 0 else None
 
 
-def refuse_stale_data(t: Target, keep: bool) -> dict[str, dict]:
+def refuse_stale_data(t: Target, keep: bool, known: list[str] | None = None) -> dict[str, dict]:
     """Exit when the cluster's shared data differs from this workspace's, unless ``keep`` accepts the cluster's version.
 
+    Args:
+        t: The SLURM target.
+        keep: Run on the cluster's version, with a warning (a move or resume always does: the run trained on it).
+        known: Files a relaunched run's first launch already recorded as different, which need no warning.
+
     Returns:
-        Data repo -> this workspace's commit and dirty count, and the files the cluster has another version of.
+        Data repo -> this workspace's commit and dirty count, and the files the cluster has another version of (None
+        when the comparison failed).
     """
     stale = stale_data(t)
-    if stale and not keep:
+    if stale is None:
+        why = f"could not compare {', '.join(DATA_REPOS)} with {t.pool}'s copy"
+        if not keep:
+            sys.exit(f"[res] {why}; nothing was run")
+        print(f"[res] WARNING: {why}; running on the cluster's", file=sys.stderr)
+    elif stale and not keep:
         sys.exit(
             f"[res] {t.pool}'s shared copy of these files differs from this workspace's, and the run would load it:\n  "
             + "\n  ".join(stale)
-            + f"\nReplace them for every run there with `pls stage --on {t.pool} data`, or pass --keep-cluster-data if"
-            " this run reads none of them; nothing was run"
+            + "\nIf this run reads none of them, or should use the cluster's version, pass --keep-cluster-data."
+            f" `pls stage --on {t.pool} data` replaces them for every run there, including other sessions' runs that"
+            " resume later; nothing was run"
         )
+    elif new := [x for x in stale if x not in (known or [])]:
+        print(f"[res] WARNING: running on {t.pool}'s version of files that differ from this workspace's: "
+              + ", ".join(new), file=sys.stderr)  # fmt: skip
     main = os.path.join(local_workspace(), "resources")
     refs = {repo: git_ref(os.path.join(main, repo)) for repo in DATA_REPOS}
     return {
-        repo: {**ref, "cluster_differs": [x.split("/", 1)[1] for x in stale if x.startswith(repo + "/")]}
+        repo: {**ref, "cluster_differs": None if stale is None else [x for x in stale if x.startswith(repo + "/")]}
         for repo, ref in refs.items()
         if ref
     }
@@ -1501,7 +1514,7 @@ class Stage:
             return self.snapshot(repo, head, outputs=False)
 
     def sync_code(
-        self, code: dict[str, str], data: dict[str, str] | None = None, root: str = ""
+        self, code: dict[str, str], data: dict[str, str] | None = None, root: str = "", cluster_assets: bool = False
     ) -> tuple[list[str], list[str]]:
         """PYTHONPATH entries that import ``code`` on the target, and the MANIFEST lines describing them.
 
@@ -1519,6 +1532,7 @@ class Stage:
             code: Repo name -> local checkout path.
             data: Data repo name -> worktree path.
             root: An ssh target's ``--root`` install, whose ``resources/`` fills in repos the box workspace lacks.
+            cluster_assets: SLURM: take the ``*_robots`` repos ``data`` lacks from the cluster, not from HEAD here.
 
         Returns:
             The PYTHONPATH entries (each ``code`` repo's, in order, at its ``SRC_LAYOUT`` package root, then any
@@ -1568,7 +1582,7 @@ class Stage:
             # an asset repo the set has no worktree of ships at the main checkout's HEAD, as on a box
             assets = {
                 repo: _head(os.path.join(main, repo))
-                for repo in (sorted(os.listdir(main)) if os.path.isdir(main) else [])
+                for repo in (sorted(os.listdir(main)) if os.path.isdir(main) and not cluster_assets else [])
                 if repo.endswith("_robots") and repo not in data and git_ref(os.path.join(main, repo))
             }
             self.refs.update({repo: {"commit": head, "dirty": 0} for repo, head in assets.items()})
@@ -2489,7 +2503,13 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             check_free_disk(t, pool)
         if t.kind == "ssh" and args.root:
             args.root = resolve_root(t, args.root)
-        shared = refuse_stale_data(t, args.keep_cluster_data) if t.kind == "slurm" and not args.tree else {}
+        shared = {}
+        if t.kind == "slurm" and not args.tree:
+            shared = refuse_stale_data(t, args.keep_cluster_data, args.known_differs)
+        if args.cluster_assets and not args.tree:
+            use = f"{t.pool}'s own copy" if t.kind == "slurm" else "this workspace's HEAD, which may not be what it had"
+            print(f"[res] WARNING: the run's launch recorded no robot repo commit: relaunching it on {use}",
+                  file=sys.stderr)  # fmt: skip
         staging = _LeaseHeartbeat(taken.id if taken is not None else args.lease or "", *(x.id for x in extra)).start()
         stage = Stage(t)
         stage.make()
@@ -2503,7 +2523,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             pythonpath, manifest, stage.tree = [], [use_tree(t, args.tree)], args.tree
         else:
             code = local_code(source, args.wt)
-            pythonpath, manifest = stage.sync_code(code, local_data(source, args.wt), args.root or "")
+            pythonpath, manifest = stage.sync_code(
+                code, local_data(source, args.wt), args.root or "", args.cluster_assets
+            )
         with_paths = []  # the --with repos a SLURM container imports, after its own tree
         for name, (src, sib) in siblings.items():  # a sibling repo, found through its variable (and PYTHONPATH)
             if t.kind == "local":
@@ -2793,6 +2815,9 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="SLURM: run although the cluster's shared motion_datasets differs from this workspace's (refused by default)",
     )
+    # what a move or resume passes on from the run's record (move.as_it_ran)
+    ev.add_argument("--known-differs", action="append", help=argparse.SUPPRESS)
+    ev.add_argument("--cluster-assets", action="store_true", help=argparse.SUPPRESS)
     ev.add_argument("--wt", default="", help=argparse.SUPPRESS)  # this machine's resources/<repo>/worktrees/<name>
     ev.add_argument(
         "--timeout", type=_duration, default=0.0, help="kill the run after this long, e.g. 2h (default: none)"

@@ -73,6 +73,23 @@ def drop_card_selection(opts: list[str]) -> list[str]:
     return sel.parse_known_args(opts)[1]
 
 
+def as_it_ran(opts: list[str], stage: ev.Stage) -> list[str]:
+    """``opts`` for a relaunch that keeps the run's own data: the cluster's shared data repos are never refused, and a
+    run whose launch recorded no robot repo takes the cluster's copy again rather than this workspace's."""
+    old = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    old.add_argument("--known-differs", action="append")
+    for flag in ("--keep-cluster-data", "--cluster-assets"):
+        old.add_argument(flag, action="store_true")
+    out = [*old.parse_known_args(opts)[1], "--keep-cluster-data"]
+    refs = json.loads(read_stage(stage, "wandb_config.yaml") or "{}").get("pls_refs", {}).get("value", {})
+    for repo in (refs.get("shared_data") or {}).values():
+        for path in repo.get("cluster_differs") or []:
+            out += ["--known-differs", path]
+    if not any(repo.endswith("_robots") for repo in refs.get("repos") or {}):
+        out.append("--cluster-assets")
+    return out
+
+
 def launch_value(opts: list[str], flag: str) -> str:
     """The value the recorded launch gave ``flag`` ("" when it gave none)."""
     for i, a in enumerate(opts):
@@ -376,6 +393,7 @@ def cmd_move(
     url, _, total = state
     wt, made = pin_code(stage, f"move-{lease_id}-{int(time.time())}")
     try:
+        opts = as_it_ran(opts, stage)
         new = _move(lease_id, holder, to, wait_s, verify_s, pools, opts, script, args, url, total, wt, node, gpus)
     finally:
         unpin(made)

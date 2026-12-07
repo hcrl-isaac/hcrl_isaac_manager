@@ -219,7 +219,8 @@ pls run --on any --holder "<session>" --cmd -- nvidia-smi                       
   package repos are staged as a code tree (`pls stage`), as above, with the asset repos (`*_robots`) at the main
   checkout's HEAD unless the `--wt` set has its own. `motion_datasets` is the cluster's one shared copy: a run is refused
   while a file there differs from this workspace's, until `pls stage --on <cluster> data` replaces it or
-  `--keep-cluster-data` accepts it (W&B `pls_refs.shared_data` records both). The card is pinned by its GPU
+  `--keep-cluster-data` accepts it (W&B `pls_refs.shared_data` records both). A moved or resumed run is never refused:
+  it keeps the cluster's copy, with a warning, and the robot files it was launched with. The card is pinned by its GPU
   UUID, and a step that cannot see it fails with status 98 (on Delta a step holding the job's GPUs can starve
   another). The container's `/tmp` is the job's node-local dir, which every step of the sentinel shares, so the run
   gets its own `TMPDIR` there (removed when it ends) and per-card Kit caches beside it (gone with the job). A script

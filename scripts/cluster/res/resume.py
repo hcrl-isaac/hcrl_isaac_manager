@@ -527,6 +527,7 @@ def _relaunch(
     own_hold: bool = True,
 ) -> ev.Stage | None:
     opts, script, args = launch
+    opts = move.as_it_ran(opts, stage)
     url, _, total = state
     drop = f"pls res drop --on {stage.t.pool} {new_job}"
     resume = ["--load_run", move.load_run_url(url), "--checkpoint", f"model_{ckpt}.pt",
