@@ -224,7 +224,9 @@ class AfterCutTest(StateTest):
             # the run's W&B config recorded Newton
             mock.patch.object(resume.move, "keep_physics", lambda args, url: [*args, "physics=newton_mjwarp"]),
             mock.patch.object(resume, "replacement", queue),
-            mock.patch.object(resume, "free_own_card", lambda t, holder, job="", prefer=-1: on_hold if job else own),
+            mock.patch.object(
+                resume, "free_own_card", lambda t, holder, job="", prefer=-1, skip=frozenset(): on_hold if job else own
+            ),
             mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder: "c102-007")),
             mock.patch.object(resume.move, "pin_code", lambda st, tag: ("kick", [])),
             mock.patch.object(resume.move, "confirm", lambda st, past, deadline: confirm),
@@ -247,6 +249,19 @@ class AfterCutTest(StateTest):
         _, [cmd] = self.run_cut(on_hold="c102-007:105901:0")
         head = cmd[: cmd.index("--")]
         self.assertEqual(head[head.index("--on") + 1], "c102-007:105901:0", "a sibling run leases index 2 there")
+
+    def test_a_resume_whose_code_cannot_be_rebuilt_says_so_and_records_the_failure(self) -> None:
+        def no_pin(st: object, tag: str) -> None:
+            sys.exit("[move] cannot check out hhlm_tasks at 04b6bd5d: No space left on device")
+
+        with mock.patch.object(resume.move, "pin_code", no_pin), mock.patch("sys.stderr"):
+            new = resume._pinned(
+                _stage(), "Kick", "lease/abc", {}, 0, ([], "", []), ("", 0, 0), 0, "1", "n:1:0", 1, False
+            )
+        self.assertIsNone(new)
+        [row] = self.events()
+        self.assertEqual(row["kind"], "resume_failed")
+        self.assertIn("No space left", row["why"])
 
     def test_a_cut_run_relaunches_on_the_same_card_of_the_new_hold_from_its_newest_checkpoint(self) -> None:
         new, [cmd] = self.run_cut()
@@ -427,6 +442,21 @@ class OwnCardTest(StateTest):
     @staticmethod
     def card(host: str, gpu: int, job: str, state: str = "free") -> Card:
         return Card("horizon", host, gpu, "GH200", 0, 97000, 0, state=state, job=job, uuid=f"GPU-{host}-{gpu}")
+
+    def test_runs_cut_together_each_pick_their_own_free_card(self) -> None:
+        """Three resumes probe before any has claimed: each still gets a different card, and a fourth gets none."""
+        card = self.card
+        self.leases()
+        cards = [card("c103-020", i, "107936") for i in (2, 3, 4)]
+        with (
+            mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: ""),
+        ):
+            t = _stage().t
+            got = [resume.pick_card(t, "Kick", f"/w/s{i}") for i in range(4)]
+            again = resume.pick_card(t, "Kick", "/w/s0")
+        self.assertEqual(got, ["c103-020:107936:2", "c103-020:107936:3", "c103-020:107936:4", ""])
+        self.assertEqual(again, "c103-020:107936:2", "a stage keeps its own pick")
 
     def test_on_its_replacement_hold_a_run_keeps_its_index_when_free_else_takes_an_unleased_card(self) -> None:
         """Runs cut together share one replacement: a sibling already leases the cut run's index there."""
