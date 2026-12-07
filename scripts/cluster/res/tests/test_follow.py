@@ -1,6 +1,9 @@
 """`pls run --detach -- train ...` follow-up: start confirmation, the async recorder and the watch, on a local stage."""
 
 import argparse
+import contextlib
+import functools
+import io
 import json
 import os
 import subprocess
@@ -79,6 +82,7 @@ class EvalModeTest(unittest.TestCase):
 
 
 class RecorderTest(unittest.TestCase):
+    refusal = "[res] only 0 free card(s) match; nothing claimed\n"
     POOLS = [
         Pool("ray", "ray", {}),
         Pool("larg-a40", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3", "render": True}),
@@ -96,7 +100,7 @@ class RecorderTest(unittest.TestCase):
         def launch(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
             calls.append(cmd)
             rc = next(rcs)
-            err = "[res] started detached on pepi:gpu3 (stage /var/rec/ab)\n" if rc == 0 else "[res] no free card\n"
+            err = "[res] started detached on pepi:gpu3 (stage /var/rec/ab)\n" if rc == 0 else self.refusal
             return subprocess.CompletedProcess(cmd, rc, "", err)
 
         with mock.patch.object(follow, "films_viser", lambda run: viser):
@@ -131,11 +135,27 @@ class RecorderTest(unittest.TestCase):
         calls = []
         on, why = self.arm("", [1, 1], calls=calls)
         self.assertEqual(on, "")
-        self.assertIn("no render pool", why)
+        self.assertEqual(why, follow.FULL)
         self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a40", "ebuntu"])
         for c in calls:
             self.assertIn(follow.RECORDER_KIT, c)
             self.assertNotIn("--video_format", c)
+
+    def test_a_launch_that_fails_for_another_reason_says_so_and_counts_against_its_pool(self) -> None:
+        self.refusal = "[res] --wt gone: no repo has worktrees/gone\n"
+        faults: dict[str, int] = {"ebuntu": follow.MAX_FAULTS - 1}
+        calls = []
+
+        def launch(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+            calls.append(cmd[cmd.index("--pool") + 1])
+            return subprocess.CompletedProcess(cmd, 1, "", self.refusal)
+
+        with mock.patch.object(follow, "films_viser", lambda run: False), mock.patch("sys.stderr"):
+            _, why = follow.arm_recorder("e/p/r", "S", "gone", self.POOLS, launch, faults=faults)
+            self.assertIn("no repo has worktrees/gone", why)
+            self.assertEqual(faults, {"larg-a40": 1, "ebuntu": follow.MAX_FAULTS})
+            follow.arm_recorder("e/p/r", "S", "gone", self.POOLS, launch, faults=faults)
+        self.assertEqual(calls, ["larg-a40", "ebuntu", "larg-a40"], "a pool at its limit is not tried again")
 
     def test_a_viser_tasks_run_takes_a_pool_without_rtx_first(self) -> None:
         calls = []
@@ -179,64 +199,132 @@ class RecorderTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
+    """A resumed run: its launch's set is removed right after arm_for, so a queue must hold code of its own."""
+
+    POOLS = [Pool("larg-a40", "ssh", {"user": "u", "recorder_root": "/r", "render": True})]
+    FULL = "[res] only 0 free card(s) match; nothing claimed\n"
+    STARTED = "[res] started detached on pepi:gpu3 (stage /var/rec/ab)\n"
+
+    def git(self, *args: str) -> str:
+        cmd = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name, "resources", "ssti_tasks")
+        self.repo.mkdir(parents=True)
+        self.git("init", "-q")
+        (self.repo / "f").write_text("ran")
+        self.git("add", "f")
+        self.git("commit", "-qm", "ran")
+        ran = self.git("rev-parse", "HEAD")
+        (self.repo / "f").write_text("moved on")
+        self.git("commit", "-qam", "later")
+        self.git("worktree", "add", "-q", "--detach", str(self.repo / "worktrees" / "resume-1"), ran)
+        self.pinned = self.repo / "worktrees" / "recorder-r"
         self.stage = _stage()
+        self.refs = {"repos": {"ssti_tasks": {"commit": ran, "dirty": 0}}, "tree": "", "wt": "resume-1"}
+        self.record()
         self.note = Path(self.stage.dir, follow.RECORDER_FILE)
         self.note.write_text("pending\n")
         self.spawned: list = []
+        self.err = io.StringIO()
         for p in (
             mock.patch("leases.STORE", Path(tmp.name) / "leases.json"),
-            mock.patch("inventory.load_pools", lambda: []),
-            mock.patch("sys.stderr"),
+            mock.patch("inventory.load_pools", lambda: self.POOLS),
+            mock.patch("evaluate.local_workspace", lambda: tmp.name),
+            mock.patch("evaluate.local_code", lambda ws, wt: {"ssti_tasks": str(self.repo)}),
+            mock.patch.object(follow, "films_viser", lambda run: False),
+            mock.patch("sys.stderr", self.err),
         ):
             p.start()
             self.addCleanup(p.stop)
 
-    def arm_for(self, *results: tuple[str, str]) -> bool:
-        with mock.patch.object(follow, "arm_recorder", mock.Mock(side_effect=results)):
-            return follow.arm_for(
-                self.stage, "e/p/r", "S", "kick", [], spawn=lambda cmd, **k: self.spawned.append((cmd, k))
-            )
+    def record(self) -> None:
+        Path(self.stage.dir, "wandb_config.yaml").write_text(json.dumps({"pls_refs": {"value": self.refs}}))
 
-    def queue(self, *results: tuple[str, str]) -> tuple[int, list]:
-        job, sleeps = json.loads(self.spawned[0][0][-1]), []
-        with mock.patch.object(follow, "arm_recorder", mock.Mock(side_effect=results)) as arm:
-            rc = follow.queue_recorder(job, sleep=sleeps.append)
-        for c in arm.call_args_list:
-            self.assertEqual(c.args[:3], ("e/p/r", "S", "kick"))
-        return rc, sleeps
+    def launches(self, *errs: str) -> contextlib.AbstractContextManager:
+        """arm_recorder with evaluate.py answering ``errs`` in turn; notes the code each launch's --wt holds."""
+        left, real, self.code = iter(errs), follow.arm_recorder, []
+
+        def launch(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+            f = self.repo / "worktrees" / cmd[cmd.index("--wt") + 1] / "f"
+            self.code.append(f.read_text() if f.exists() else "gone")
+            err = next(left)
+            return subprocess.CompletedProcess(cmd, 0 if err == self.STARTED else 1, "", err)
+
+        arm = functools.partial(real, launch=launch, alive=lambda st: "ok")
+        return mock.patch.object(follow, "arm_recorder", arm)
+
+    def arm_for(self, err: str) -> bool:
+        def spawn(cmd: list[str], **k: object) -> None:
+            self.spawned.append((cmd, k))
+
+        with self.launches(err):
+            armed = follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn)
+        self.git("worktree", "remove", "--force", str(self.repo / "worktrees" / "resume-1"))
+        return armed
+
+    def queue(self, *errs: str) -> tuple[int, list]:
+        sleeps: list = []
+        with self.launches(*errs):
+            return follow.queue_recorder(json.loads(self.spawned[0][0][-1]), sleep=sleeps.append), sleeps
 
     def test_arming_notes_the_recorder_in_the_runs_stage(self) -> None:
         self.assertTrue(follow.wants_recorder(self.stage))
-        self.assertTrue(self.arm_for(("larg-a40", "/var/rec/ab")))
+        self.assertTrue(self.arm_for(self.STARTED))
         self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
         self.assertFalse(follow.wants_recorder(self.stage))
-        self.assertEqual(self.spawned, [], "nothing to queue")
+        self.assertEqual((self.spawned, self.pinned.exists()), ([], False), "nothing queued or pinned")
 
-    def test_with_no_card_free_the_recorder_queues_in_a_process_of_its_own_and_starts_when_one_frees(self) -> None:
-        self.assertFalse(self.arm_for(("", "no render pool")))
+    def test_a_queued_recorder_starts_from_the_code_the_run_ran_after_its_launchs_set_is_gone(self) -> None:
+        self.assertFalse(self.arm_for(self.FULL))
         [(cmd, how)] = self.spawned
         self.assertTrue(how["start_new_session"], "it outlives the launch and the training run")
         self.assertTrue(cmd[1].endswith("follow.py"))
+        self.assertIn("RECORDER QUEUED", self.err.getvalue())
         self.assertTrue(follow.wants_recorder(self.stage), "still waiting")
-        rc, sleeps = self.queue(("", "no render pool"), ("", "no render pool"), ("larg-a40", "/var/rec/ab"))
-        self.assertEqual((rc, sleeps), (0, [follow.QUEUE_POLL_S] * 2))
+        self.assertEqual(self.queue(self.FULL, self.FULL, self.STARTED), (0, [follow.QUEUE_POLL_S] * 2))
+        self.assertEqual(self.code, ["ran"] * 3)
         self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
+        self.assertFalse(self.pinned.exists(), "the queue removes its code when it ends")
 
-    def test_a_run_has_one_queue(self) -> None:
-        self.arm_for(("", "no render pool"))
-        with follow.recorder_turn("e/p/r"):
-            self.assertFalse(self.arm_for())
-            self.assertEqual(self.queue(), (0, []))
-        self.assertEqual(len(self.spawned), 1)
+    def test_a_queue_gives_up_on_a_launch_that_keeps_failing_but_waits_out_full_pools(self) -> None:
+        self.arm_for(self.FULL)
+        broken = "[res] no Isaac Lab root venv at /r\n"
+        rc, sleeps = self.queue(broken, *[self.FULL] * 20, broken, broken)
+        self.assertEqual((rc, len(sleeps)), (1, 23))
+        self.assertIn("no Isaac Lab root venv at /r; gave up", self.err.getvalue())
+        self.assertFalse(self.pinned.exists())
 
-    def test_a_queue_gives_up_on_recorders_that_keep_dying_but_not_on_full_pools(self) -> None:
-        self.arm_for(("", "no render pool"))
-        died, full = ("", f"the one started on pepi:gpu3 (stage /x{follow.DIED}boom"), ("", "no render pool")
-        rc, sleeps = self.queue(died, full, full, full, full, died, died)
-        self.assertEqual((rc, len(sleeps)), (1, 6))
+    def test_code_that_cannot_be_rebuilt_is_said_at_once_and_not_queued(self) -> None:
+        self.refs["repos"]["ssti_tasks"]["dirty"] = 1
+        self.record()
+        self.assertFalse(self.arm_for(self.FULL))
+        self.assertEqual(self.spawned, [])
+        self.assertIn("NO RECORDER", self.err.getvalue())
+        self.assertIn("uncommitted changes", self.err.getvalue())
+
+    def test_a_run_has_one_queue_whose_lock_passes_to_its_process(self) -> None:
+        procs = []
+
+        def spawn(cmd: list[str], **k: object) -> None:
+            procs.append(subprocess.Popen(["sleep", "60"], **k))
+
+        with self.launches(self.FULL):
+            follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn)
+        try:
+            with self.launches():
+                self.assertFalse(follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn))
+            self.assertIn("already queued", self.err.getvalue())
+            self.assertTrue(self.pinned.exists())
+        finally:
+            procs[0].kill()
+            procs[0].wait()
+        with self.launches(self.STARTED):  # a killed queue frees the run's turn
+            self.assertTrue(follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn))
+        self.assertEqual(len(procs), 1)
 
 
 class WatchTest(unittest.TestCase):
@@ -272,7 +360,8 @@ class AfterLaunchTest(unittest.TestCase):
         self.watched: list = []
         patches = [
             mock.patch.object(follow, "started", lambda st: ("hcrl/kick/ab12cd34", 6000)),
-            mock.patch.object(follow, "arm_recorder", lambda *a: self.armed.append(a) or ("larg-a40", "/rec")),
+            mock.patch("leases.STORE", Path(self.stage.dir, "leases.json")),
+            mock.patch.object(follow, "arm_recorder", lambda *a, **k: self.armed.append(a) or ("larg-a40", "/rec")),
             mock.patch.object(follow, "watch", lambda *a, **kw: self.watched.append(a) or 3),
         ]
         for p in patches:

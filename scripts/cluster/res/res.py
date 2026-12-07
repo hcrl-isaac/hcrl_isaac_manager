@@ -39,6 +39,9 @@ class Unprobed(SystemExit):
     """A named card is missing from a probe that failed or listed only part of a pool: absence proves nothing."""
 
 
+NO_FREE_CARD = "free card(s) match; nothing claimed"  # ends an --any refusal that a freed card would lift
+
+
 class Busy(SystemExit):
     """A claim refused only because the cards it wants are taken right now, which --wait retries."""
 
@@ -462,7 +465,7 @@ def _choose(
                     return cards[: args.count]
             raise Busy(f"[res] no node has {args.count} free cards that match; nothing claimed")
         if len(free) < args.count:
-            raise Busy(f"[res] only {len(free)} free card(s) match; nothing claimed")
+            raise Busy(f"[res] only {len(free)} {NO_FREE_CARD}")
         return free[: args.count]
     chosen = []
     for spec in dict.fromkeys(args.cards):

@@ -166,7 +166,8 @@ pls run --on any --holder "<session>" --cmd -- nvidia-smi                       
   run does. A run is filmed with RTX, so only on pools with `render = true`, unless its task sets
   `RecordingCfg.format = "viser"`: that run records viser states, on a pool without `render` first.
   When no such card has room, the recorder is queued: a process on this machine tries again every 5 minutes, also
-  after training ends, and the recorder then scores the checkpoints it missed (log in
+  after training ends, from worktrees at the run's recorded commits (`worktrees/recorder-<run id>`, removed when it
+  is done), and the recorder then scores the checkpoints it missed (log in
   `~/.local/state/hcrl_res/recorders/`; after a reboot, `pls run --watch` queues a live run's again). `--no-watch` returns at
   launch; `--no-recorder` arms none.
 - `video_recorder.py` and `video_logger.py` film Kit's RTX viewport, which draws an empty scene on a GB200, so their
