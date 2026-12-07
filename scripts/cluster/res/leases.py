@@ -85,6 +85,8 @@ class Lease:
         neighbors: PIDs on a shared card at the claim: another session's run under the same login is no activity.
         open: The holder lets other sessions ``--share`` the card beside its runs (``pls res open``); each of them
             takes a lease of its own there.
+        joined: Local `pls run` processes that run on the lease beside the one that claimed it (``--share`` on the
+            holder's own card); the lease stays held while any of them lives.
     """
 
     id: str
@@ -113,6 +115,7 @@ class Lease:
     shared: bool = False
     neighbors: list[str] = field(default_factory=list)
     open: bool = False
+    joined: list[int] = field(default_factory=list)
 
 
 def by_card(leases: list[Lease]) -> dict[str, Lease]:
@@ -140,20 +143,30 @@ def batch_live(lease: Lease) -> bool:
     return any(a == b"--jobs" or a.startswith(b"--jobs=") for a in argv)
 
 
-def runner_live(lease: Lease) -> bool:
-    """True while the `pls run` that started a run on the lease is alive; a dead or reused pid does not count."""
-    if not lease.runner_pid:
+def pls_run_live(pid: int) -> bool:
+    """True while ``pid`` is a live `pls run`; a dead or reused pid does not count."""
+    if not pid:
         return False
     try:
-        argv = Path(f"/proc/{lease.runner_pid}/cmdline").read_bytes().split(b"\0")
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
     except OSError:
         return False
     return any(a.endswith(b"evaluate.py") for a in argv)
 
 
+def runner_live(lease: Lease) -> bool:
+    """True while the `pls run` that started a run on the lease is alive."""
+    return pls_run_live(lease.runner_pid)
+
+
+def joiners_live(lease: Lease, but: int = 0) -> list[int]:
+    """The live `pls run` processes that joined the lease, other than ``but``."""
+    return [p for p in lease.joined if p != but and pls_run_live(p)]
+
+
 def in_use(lease: Lease) -> bool:
     """True when a run may be on the lease: a live `pls run` or batch, or a detached run's recorded stage."""
-    return runner_live(lease) or batch_live(lease) or bool(lease.stage or lease.stages)
+    return runner_live(lease) or batch_live(lease) or bool(lease.stage or lease.stages) or bool(joiners_live(lease))
 
 
 @dataclass
@@ -305,7 +318,7 @@ def card_label(card: Card) -> str:
     return f"{card.host}:{card.index}" + (f" (job {card.job})" if card.job else "")
 
 
-_TYPES = {"str": str, "float": (int, float), "bool": bool, "int": int, "list[str]": list}
+_TYPES = {"str": str, "float": (int, float), "bool": bool, "int": int, "list[str]": list, "list[int]": list}
 
 
 def _lease(d: dict, cls: type = Lease) -> Lease:
@@ -319,6 +332,8 @@ def _lease(d: dict, cls: type = Lease) -> Lease:
             raise TypeError(f"{f.name} has type {type(val).__name__}")
         if f.type == "list[str]" and not all(isinstance(x, str) for x in val):
             raise TypeError(f"{f.name} holds a non-string")
+        if f.type == "list[int]" and not all(isinstance(x, int) and not isinstance(x, bool) for x in val):
+            raise TypeError(f"{f.name} holds a non-integer")
         values[f.name] = val
     return cls(**values)
 

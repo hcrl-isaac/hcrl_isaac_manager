@@ -148,6 +148,22 @@ class ReplacementTest(StateTest):
         with mock.patch.object(resume.subprocess, "run", run), mock.patch("sys.stderr"):
             self.assertEqual(resume.replacement(_stage().t, {"state": "TIMEOUT"}, "Kick"), "105901")
 
+    def test_a_card_freed_on_another_hold_ends_the_wait_for_a_queued_one(self) -> None:
+        asked = []
+
+        def freed() -> str:
+            asked.append(1)
+            return "c103-020:107936:2" if len(asked) == 2 else ""
+
+        with (
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: "PENDING|(None)|Priority"),
+            mock.patch("sys.stderr"),
+            self.assertRaises(resume.Freed) as ctx,
+        ):
+            resume.wait_running(_stage().t, "105901", "Kick", sleep=lambda s: None, freed=freed)
+        self.assertEqual(str(ctx.exception), "c103-020:107936:2")
+        self.assertEqual(len(asked), 2, "asked once every FREED_POLLS polls, not every poll")
+
     def test_a_long_queue_is_noted_once(self) -> None:
         answers = iter(["PENDING|(None)|Resources"] * 3 + ["RUNNING|c102-007|None"])
         clock = iter([0, 1, 7 * 3600, 8 * 3600, 9 * 3600, 10 * 3600])
@@ -192,6 +208,7 @@ class AfterCutTest(StateTest):
         stop: str | None = None,
         own: str = "",
         started: bool = True,
+        on_hold: str = "",
     ) -> tuple[ev.Stage | None, list[list[str]]]:
         files = {"status": None, "stop": stop, "pls_argv.json": json.dumps(ARGV), "resumes": resumes,
                  "log": "https://wandb.ai/e/p/runs/abc Learning iteration 1450/2000"}  # fmt: skip
@@ -223,8 +240,10 @@ class AfterCutTest(StateTest):
             # the run's W&B config recorded Newton
             mock.patch.object(resume.move, "keep_physics", lambda args, url: [*args, "physics=newton_mjwarp"]),
             mock.patch.object(resume, "replacement", queue),
-            mock.patch.object(resume, "free_own_card", lambda t, holder: own),
-            mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder: "c102-007")),
+            mock.patch.object(
+                resume, "free_own_card", lambda t, holder, job="", prefer=-1, skip=frozenset(): on_hold if job else own
+            ),
+            mock.patch.object(resume, "wait_running", wait or (lambda t, job, holder, **k: "c102-007")),
             mock.patch.object(resume.move, "pin_code", lambda st, tag: ("kick", [])),
             mock.patch.object(resume.move, "confirm", lambda st, past, deadline: confirm),
             mock.patch.object(resume, "_card", lambda stage_dir, holder: (POOL, "c102-007", 2, "105901", "GPU-z")),
@@ -241,6 +260,24 @@ class AfterCutTest(StateTest):
         new = resume.after_cut(_stage(), "Kick", "lease/abc")
         self.written = written
         return new, launched
+
+    def test_a_cut_run_takes_the_free_card_its_replacement_hold_offers(self) -> None:
+        _, [cmd] = self.run_cut(on_hold="c102-007:105901:0")
+        head = cmd[: cmd.index("--")]
+        self.assertEqual(head[head.index("--on") + 1], "c102-007:105901:0", "a sibling run leases index 2 there")
+
+    def test_a_resume_whose_code_cannot_be_rebuilt_says_so_and_records_the_failure(self) -> None:
+        def no_pin(st: object, tag: str) -> None:
+            sys.exit("[move] cannot check out hhlm_tasks at 04b6bd5d: No space left on device")
+
+        with mock.patch.object(resume.move, "pin_code", no_pin), mock.patch("sys.stderr"):
+            new = resume._pinned(
+                _stage(), "Kick", "lease/abc", {}, 0, ([], "", []), ("", 0, 0), 0, "1", "n:1:0", 1, False
+            )
+        self.assertIsNone(new)
+        [row] = self.events()
+        self.assertEqual(row["kind"], "resume_failed")
+        self.assertIn("No space left", row["why"])
 
     def test_a_cut_run_relaunches_on_the_same_card_of_the_new_hold_from_its_newest_checkpoint(self) -> None:
         new, [cmd] = self.run_cut()
@@ -290,7 +327,7 @@ class AfterCutTest(StateTest):
         with resume._locked() as table:
             table["holds"]["100:Kick"] = "105901"
 
-        def ended(t: ev.Target, job: str, holder: str) -> str:
+        def ended(t: ev.Target, job: str, holder: str, **k: object) -> str:
             raise SystemExit("[resume] replacement hold 105901 ended before it ran")
 
         new, launched = self.run_cut(wait=ended)
@@ -313,8 +350,32 @@ class AfterCutTest(StateTest):
         self.assertEqual((new, launched), (None, []))
         self.assertEqual(resume.pending_stages("Kick", [POOL]), [], "decided: not left for every later watch")
 
+    def test_a_run_waiting_on_a_queued_hold_resumes_on_a_card_that_frees_elsewhere(self) -> None:
+        def wait(t: ev.Target, job: str, holder: str, **k: object) -> str:
+            raise resume.Freed("c103-020:107936:2")
+
+        new, [cmd] = self.run_cut(wait=wait)
+        self.assertEqual(new.dir, "/w/new")
+        head = cmd[: cmd.index("--")]
+        self.assertEqual(head[head.index("--on") + 1], "c103-020:107936:2")
+
+    def test_a_failed_relaunch_on_a_freed_card_goes_back_to_waiting_and_skips_that_card(self) -> None:
+        calls = []
+
+        def wait(t: ev.Target, job: str, holder: str, freed: object = None, **k: object) -> str:
+            calls.append(freed)
+            if len(calls) == 1:
+                raise resume.Freed("c103-020:107936:2")
+            return "c102-007"
+
+        new, launched = self.run_cut(wait=wait, own="c103-020:107936:2", started=False)
+        self.assertEqual(len(calls), 2, "it waited again after the freed card's relaunch failed")
+        self.assertEqual(calls[1](), "", "the card it failed on is not offered a second time")
+        self.assertEqual(launched[-1][launched[-1].index("--on") + 1], "c102-007:105901:2", "then the hold ran")
+        self.assertIsNotNone(new)
+
     def test_a_run_stopped_while_its_hold_queued_is_not_relaunched(self) -> None:
-        def stopped_meanwhile(t: ev.Target, job: str, holder: str) -> str:
+        def stopped_meanwhile(t: ev.Target, job: str, holder: str, **k: object) -> str:
             self.files["stop"] = ""  # `pls run --stop` touches an empty stop file
             return "c102-007"
 
@@ -326,7 +387,7 @@ class AfterCutTest(StateTest):
     def test_a_resume_is_pending_while_it_runs_and_cleared_after(self) -> None:
         seen = []
 
-        def wait(t: ev.Target, job: str, holder: str) -> str:
+        def wait(t: ev.Target, job: str, holder: str, **k: object) -> str:
             with resume._locked() as table:
                 rows = dict(table["pending"])
             seen.append((rows, resume.pending_stages("Kick", [POOL])))
@@ -421,6 +482,36 @@ class OwnCardTest(StateTest):
     @staticmethod
     def card(host: str, gpu: int, job: str, state: str = "free") -> Card:
         return Card("horizon", host, gpu, "GH200", 0, 97000, 0, state=state, job=job, uuid=f"GPU-{host}-{gpu}")
+
+    def test_runs_cut_together_each_pick_their_own_free_card(self) -> None:
+        """Three resumes probe before any has claimed: each still gets a different card, and a fourth gets none."""
+        card = self.card
+        self.leases()
+        cards = [card("c103-020", i, "107936") for i in (2, 3, 4)]
+        with (
+            mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: ""),
+        ):
+            t = _stage().t
+            got = [resume.pick_card(t, "Kick", f"/w/s{i}") for i in range(4)]
+            again = resume.pick_card(t, "Kick", "/w/s0")
+        self.assertEqual(got, ["c103-020:107936:2", "c103-020:107936:3", "c103-020:107936:4", ""])
+        self.assertEqual(again, "c103-020:107936:2", "a stage keeps its own pick")
+
+    def test_on_its_replacement_hold_a_run_keeps_its_index_when_free_else_takes_an_unleased_card(self) -> None:
+        """Runs cut together share one replacement: a sibling already leases the cut run's index there."""
+        card = self.card
+        self.leases()
+        cards = [card("c124-004", 0, "114654"), card("c124-004", 2, "114654"), card("c124-004", 3, "114654")]
+        with (
+            mock.patch.object(resume.res, "probe_all", lambda pools: [Report("horizon (horizon)", "slurm", cards)]),
+            mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: ""),
+        ):
+            self.assertEqual(resume.free_own_card(_stage().t, "Kick", job="114654", prefer=2), "c124-004:114654:2")
+            with resume.ls.locked_store() as store:
+                store.append(resume.ls.Lease("cf5543", "GPU-c124-004-2", "c124-004:2", "horizon (horizon)", "Kick",
+                                             job="114654"))  # fmt: skip
+            self.assertEqual(resume.free_own_card(_stage().t, "Kick", job="114654", prefer=2), "c124-004:114654:0")
 
     def test_only_a_free_unleased_card_of_the_holders_own_other_hold_is_picked(self) -> None:
         card = self.card

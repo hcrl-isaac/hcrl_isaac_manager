@@ -31,6 +31,7 @@ CUT_STATES = ("TIMEOUT", "NODE_FAIL", "PREEMPTED")  # sacct states a hold ends i
 MAX_RESUMES = 3  # per run chain, so a run its node keeps killing cannot loop
 PENDING_NOTE_S = 6 * 3600  # a replacement hold still queued this long gets one note with its queue reason
 POLL_S = 60.0
+FREED_POLLS = 5  # polls between looks for a free card on another hold while a replacement queues
 VERIFY_S = 2400.0  # a relaunch boots Kit and loads its checkpoint before its first iteration
 EVENTS = ls.STORE.parent / "events.jsonl"
 REPLACEMENTS = ls.STORE.parent / "replacements.json"
@@ -57,6 +58,7 @@ def _locked() -> Iterator[dict]:
         table.setdefault("owners", {})
         table.setdefault("pending", {})
         table.setdefault("resumed", {})
+        table.setdefault("picks", {})
         _key_holds_by_holder(table)
         yield table
         REPLACEMENTS.write_text(json.dumps(table))
@@ -259,11 +261,43 @@ def prune_owners(t: ev.Target) -> None:
                 table["owners"].pop(f"{t.pool}:{job}", None)
 
 
-def free_own_card(t: ev.Target, holder: str) -> str:
+PICK_S = 600  # a resume's card pick keeps other resumes off the card until its claim shows as a lease
+
+
+def pick_card(t: ev.Target, holder: str, stage_dir: str, job: str = "", prefer: int = -1) -> str:
+    """A :func:`free_own_card` no other resume picked in the last ``PICK_S`` seconds, recorded as this stage's.
+
+    Runs cut together resume at once: without the record each would find the same free card.
+    """
+    for _ in range(8):
+        with _locked() as table:
+            now = time.time()
+            table["picks"] = {c: p for c, p in table["picks"].items() if now - p[1] < PICK_S}
+            skip = frozenset(c for c, p in table["picks"].items() if p[0] != stage_dir)
+        card = free_own_card(t, holder, job, prefer, skip)
+        if not card:
+            return ""
+        with _locked() as table:
+            if table["picks"].get(card, [stage_dir])[0] == stage_dir:
+                table["picks"][card] = [stage_dir, time.time()]
+                return card
+    return ""
+
+
+def free_own_card(
+    t: ev.Target, holder: str, job: str = "", prefer: int = -1, skip: frozenset[str] = frozenset()
+) -> str:
     """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
 
     A hold is ``holder``'s when it is recorded as theirs, whoever else leases cards on it. An unrecorded hold is
     theirs only when every lease on it is, since another session's free cards there may be that session's plan.
+
+    Args:
+        t: The cut run's target.
+        holder: The holder resuming it.
+        job: Only this hold (the run's replacement), when given.
+        prefer: The card index to take when it is free there.
+        skip: Cards (``node:job:gpu``) other resumes picked, to leave alone.
     """
     pools = [p for p in res.load_pools() if p.name == t.pool]
     if not pools:
@@ -277,8 +311,9 @@ def free_own_card(t: ev.Target, holder: str) -> str:
     prune_owners(t)
     recorded = owners(t.pool)
     unrecorded = {job for job, who in holders.items() if who == {holder} and job not in recorded}
-    mine = ({job for job, who in recorded.items() if who == holder} | unrecorded) - {t.job}
+    mine = {job} if job else ({j for j, who in recorded.items() if who == holder} | unrecorded) - {t.job}
     taken = ls.by_card(leases)
+    found = []
     for r in res.probe_all(pools):
         if r.error:
             continue
@@ -286,9 +321,12 @@ def free_own_card(t: ev.Target, holder: str) -> str:
             key = ls.card_key(c)
             if c.job not in mine or c.state != "free" or c.unusable or key in taken:
                 continue
+            if f"{c.host}:{c.job}:{c.index}" in skip:
+                continue
             if (claim := ls.covering(reservations, key, r.pool)) is None or claim.holder == holder:
-                return f"{c.host}:{c.job}:{c.index}"
-    return ""
+                found.append(c)
+    found.sort(key=lambda c: c.index != prefer)
+    return f"{found[0].host}:{found[0].job}:{found[0].index}" if found else ""
 
 
 def _resumed(stage_dir: str) -> bool:
@@ -306,9 +344,18 @@ SLURM_LIVE = {"PENDING", "CONFIGURING", "RUNNING", "COMPLETING", "SUSPENDED", "R
 """sacct states of a job that has not ended: squeue failing to list one says nothing about it."""
 
 
-def wait_running(t: ev.Target, job: str, holder: str, sleep: Callable = time.sleep) -> str:
-    """The node of ``job`` once it runs; notes a long queue once, and exits if the job ends without running."""
-    start, noted = time.monotonic(), False
+class Freed(Exception):  # noqa: N818 (a signal that ends a wait, not an error)
+    """A card freed on another running hold of the holder's while the replacement hold queued."""
+
+
+def wait_running(
+    t: ev.Target, job: str, holder: str, sleep: Callable = time.sleep, freed: Callable[[], str] | None = None
+) -> str:
+    """The node of ``job`` once it runs; notes a long queue once, and exits if the job ends without running.
+
+    Every ``FREED_POLLS`` polls it asks ``freed`` for a card that is free now, and raises :class:`Freed` with it.
+    """
+    start, noted, polls = time.monotonic(), False, 0
     while True:
         out = _login(t, f"squeue -j {shlex.quote(job)} -h -o '%T|%N|%r'").strip()
         state, node, reason = ([*out.split("|"), "", ""])[:3] if out else ("", "", "")
@@ -324,6 +371,9 @@ def wait_running(t: ev.Target, job: str, holder: str, sleep: Callable = time.sle
             print(note, file=sys.stderr)
             event(kind="hold_pending", job=job, cluster=t.pool, reason=reason, holder=holder)
             noted = True
+        polls += 1
+        if freed is not None and polls % FREED_POLLS == 0 and (card := freed()):
+            raise Freed(card)
         sleep(POLL_S)
 
 
@@ -384,7 +434,8 @@ def _resume(
 ) -> ev.Stage | None:
     opts = launch[0]
     gpus = int(move.launch_value(opts, "--gpus") or 1)
-    if gpus == 1 and (card := free_own_card(stage.t, holder)):  # a card free now beats a hold that may queue
+    # a card free now beats a hold that may queue
+    if gpus == 1 and (card := pick_card(stage.t, holder, stage.dir)):
         print(f"[resume] {label}: resuming on free card {card} of a running hold of {holder}'s", file=sys.stderr)
         new = _pinned(stage, holder, label, rec, done, launch, state, ckpt, card.split(":")[1], card, gpus, False)
         if new is not None or _resumed(stage.dir):
@@ -392,8 +443,29 @@ def _resume(
         print(f"[resume] {label}: falling back to a replacement hold", file=sys.stderr)
     new_job = replacement(stage.t, rec, holder)
     print(f"[resume] {label}: waiting for {holder}'s hold {new_job} on {stage.t.pool} to start", file=sys.stderr)
+    tried: set[str] = set()
+    node = ""
+
+    def freed() -> str:  # a card a failed relaunch was tried on is not offered again
+        card = pick_card(stage.t, holder, stage.dir)
+        return "" if card in tried else card
+
     try:
-        node = wait_running(stage.t, new_job, holder)
+        while True:
+            try:
+                node = wait_running(stage.t, new_job, holder, freed=freed if gpus == 1 else None)
+                break
+            except Freed as f:  # a card free now beats the hold still queued
+                card = str(f)
+                if move.read_stage(stage, "stop") is not None:
+                    break
+                print(f"[resume] {label}: card {card} freed on a running hold of {holder}'s while hold {new_job}"
+                      " queued; resuming there", file=sys.stderr)  # fmt: skip
+                new = _pinned(stage, holder, label, rec, done, launch, state, ckpt, card.split(":")[1], card, 1, False)
+                if new is not None or _resumed(stage.dir):
+                    return new
+                tried.add(card)
+                print(f"[resume] {label}: still waiting for hold {new_job}", file=sys.stderr)
     except SystemExit as e:
         forget(stage.t.job, holder)
         _leave_pending(stage, new_job)
@@ -405,7 +477,9 @@ def _resume(
         print(f"[resume] {label}: not resumed: stopped on purpose while hold {new_job} queued", file=sys.stderr)
         event(kind="resume_refused", label=label, holder=holder, new_job=new_job, why="stopped while its hold queued")
         return None
-    on = f"{node}:{new_job}" if gpus > 1 else f"{node}:{new_job}:{stage.t.gpu}"
+    # runs cut together share one replacement hold: each takes a card no other run there leases yet
+    picked = "" if gpus > 1 else pick_card(stage.t, holder, stage.dir, job=new_job, prefer=stage.t.gpu)
+    on = f"{node}:{new_job}" if gpus > 1 else picked or f"{node}:{new_job}:{stage.t.gpu}"
     return _pinned(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, True)
 
 
@@ -424,7 +498,13 @@ def _pinned(
     own_hold: bool,
 ) -> ev.Stage | None:
     """Relaunch from the run's recorded code, pinned for the relaunch and its recorder."""
-    wt, made = move.pin_code(stage, f"resume-{stage.t.job}-{int(time.time())}")
+    try:  # sibling runs cut in the same second each need their own set name
+        tag = f"resume-{stage.t.job}-{Path(stage.dir).name}-{int(time.time())}"
+        wt, made = move.pin_code(stage, tag)
+    except SystemExit as e:
+        print(f"[resume] {label}: cannot rebuild the run's code for the relaunch: {e}", file=sys.stderr)
+        event(kind="resume_failed", label=label, holder=holder, cut_job=stage.t.job, new_job=new_job, why=str(e))
+        return None
     try:  # the pinned code stays until the resumed run's recorder is armed from it
         return _relaunch(stage, holder, label, rec, done, launch, state, ckpt, new_job, on, gpus, wt, own_hold)
     finally:

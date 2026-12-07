@@ -204,6 +204,9 @@ while true; do
         # the exit code is the end: a long eval or a 0-based last iteration only looks like one in the log
         if [ "$code" != none ]; then
             if [ "$code" != 0 ]; then echo "[$LABEL] FAILED: the run exited $code at iter ${it:-none}"; exit 1; fi
+            if [ "$TARGET" -eq 0 ]; then  # a run with no iterations to count (a recorder, a script): its exit is the end
+                echo "[$LABEL] finished: the run exited 0"; exit 0
+            fi
             if [ -n "$it" ] && [ $((it + gap)) -ge "$DONE_AT" ]; then
                 echo "[$LABEL] finished: the run exited 0 after iter $it (target $TARGET)"; exit 0
             fi
