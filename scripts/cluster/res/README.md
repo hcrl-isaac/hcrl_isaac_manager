@@ -163,8 +163,11 @@ pls run --on any --holder "<session>" --cmd -- nvidia-smi                       
   the run. The recorder (`video_recorder.py --mode async --follow --only_run <id>`) takes a shared card
   (`--share-mine --min-free-gb 12`: beside your own runs only, never another user's) of the first pool that sets
   `recorder_root` (an Isaac Lab install root on its hosts) and can start one, with the run's `--wt`, and ends when the
-  run does. Pools with `render = true` are tried first and film with RTX; when none has room, a pool without it
-  records `--video_format viser`, which scores the same and starts no renderer. `--no-watch` returns at
+  run does. A run is filmed with RTX, so only on pools with `render = true`, unless its task sets
+  `RecordingCfg.format = "viser"`: that run records viser states, on a pool without `render` first.
+  When no such card has room, the recorder is queued: a process on this machine tries again every 5 minutes, also
+  after training ends, and the recorder then scores the checkpoints it missed (log in
+  `~/.local/state/hcrl_res/recorders/`; after a reboot, `pls run --watch` queues a live run's again). `--no-watch` returns at
   launch; `--no-recorder` arms none.
 - `video_recorder.py` and `video_logger.py` film Kit's RTX viewport, which draws an empty scene on a GB200, so their
   evals never upload: `pls run` refuses them there, before anything is staged, unless the pool sets `render = true`.

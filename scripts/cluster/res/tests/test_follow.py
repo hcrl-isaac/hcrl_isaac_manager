@@ -1,6 +1,7 @@
 """`pls run --detach -- train ...` follow-up: start confirmation, the async recorder and the watch, on a local stage."""
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -82,12 +83,13 @@ class RecorderTest(unittest.TestCase):
         Pool("ray", "ray", {}),
         Pool("larg-a40", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3", "render": True}),
         Pool("ebuntu", "ssh", {"user": "u", "recorder_root": "/home/e/isaac3", "render": True}),
-        Pool(
-            "larg-a100", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3"}
-        ),  # a root without RTX: viser, tried last
+        Pool("larg-a100", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3"}),  # no RTX: viser runs only
     ]
 
-    def arm(self, wt: str, codes: list[int], verdicts: list[str] | None = None, calls: list | None = None) -> tuple:
+    def arm(
+        self, wt: str, codes: list[int], verdicts: list[str] | None = None, calls: list | None = None,
+        viser: bool = False,
+    ) -> tuple:  # fmt: skip
         rcs, said = iter(codes), iter(verdicts or ["ok"] * len(codes))
         calls = [] if calls is None else calls
 
@@ -97,7 +99,8 @@ class RecorderTest(unittest.TestCase):
             err = "[res] started detached on pepi:gpu3 (stage /var/rec/ab)\n" if rc == 0 else "[res] no free card\n"
             return subprocess.CompletedProcess(cmd, rc, "", err)
 
-        return follow.arm_recorder("e/p/r", "S", wt, self.POOLS, launch, alive=lambda st: next(said))
+        with mock.patch.object(follow, "films_viser", lambda run: viser):
+            return follow.arm_recorder("e/p/r", "S", wt, self.POOLS, launch, alive=lambda st: next(said))
 
     def test_it_follows_the_run_on_a_shared_card_of_a_recorder_pool(self) -> None:
         calls = []
@@ -119,26 +122,51 @@ class RecorderTest(unittest.TestCase):
     def test_a_recorder_that_dies_before_its_first_sweep_is_not_armed(self) -> None:
         on, why = self.arm("", [0, 0], ["it exited before its first sweep:\nTraceback", "ok"])
         self.assertEqual(on, "ebuntu", "the next render pool is tried")
-        on, why = self.arm("", [0, 1, 1], ["it exited before its first sweep:\nCUDA numbers pepi:gpu3 cuda:0"])
+        on, why = self.arm("", [0, 1], ["it exited before its first sweep:\nCUDA numbers pepi:gpu3 cuda:0"])
         self.assertEqual(on, "")
         self.assertIn("pepi:gpu3", why)
         self.assertIn("died", why)
 
-    def test_render_pools_film_first_and_a_rootless_pool_is_never_tried(self) -> None:
+    def test_an_rtx_run_is_never_recorded_as_viser_even_with_every_render_pool_full(self) -> None:
         calls = []
-        self.arm("", [1, 1, 1], calls=calls)
-        self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a40", "ebuntu", "larg-a100"])
-        self.assertIn(follow.RECORDER_KIT, calls[0])
-        self.assertNotIn("--video_format", calls[0], "a render pool films with RTX")
+        on, why = self.arm("", [1, 1], calls=calls)
+        self.assertEqual(on, "")
+        self.assertIn("no render pool", why)
+        self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a40", "ebuntu"])
+        for c in calls:
+            self.assertIn(follow.RECORDER_KIT, c)
+            self.assertNotIn("--video_format", c)
 
-    def test_with_every_render_pool_full_a_pool_without_rtx_records_viser(self) -> None:
+    def test_a_viser_tasks_run_takes_a_pool_without_rtx_first(self) -> None:
         calls = []
-        self.assertEqual(self.arm("", [1, 1, 0], calls=calls), ("larg-a100", "/var/rec/ab"))
-        self.assertEqual(calls[2][calls[2].index("--video_format") + 1], "viser")
-        self.assertNotIn(follow.RECORDER_KIT, calls[2], "viser starts no Kit renderer")
+        self.assertEqual(self.arm("", [1, 0], calls=calls, viser=True), ("larg-a40", "/var/rec/ab"))
+        self.assertEqual([c[c.index("--pool") + 1] for c in calls], ["larg-a100", "larg-a40"])
+        for c in calls:
+            self.assertEqual(c[c.index("--video_format") + 1], "viser")
+            self.assertNotIn(follow.RECORDER_KIT, c, "viser starts no Kit renderer")
 
-    def test_no_pool_starts_one(self) -> None:
-        self.assertEqual(self.arm("", [1, 1, 1])[0], "")
+    def test_only_the_tasks_own_setting_makes_a_run_viser(self) -> None:
+        def api(config: object) -> SimpleNamespace:
+            def run(path: str) -> SimpleNamespace:
+                if isinstance(config, Exception):
+                    raise config
+                return SimpleNamespace(config=config)
+
+            return SimpleNamespace(Api=lambda: SimpleNamespace(run=run))
+
+        for config, want in (
+            ({"env_cfg": {"recording": {"format": "viser"}}}, True),
+            ({"env_cfg": {"recording": {"format": "mp4"}}}, False),
+            ({"env_cfg": {"recording": None}}, False),
+            ({}, False),
+            (ValueError("W&B is down"), False),
+        ):
+            with (
+                self.subTest(config=config),
+                mock.patch.dict("sys.modules", wandb=api(config)),
+                mock.patch("sys.stderr"),
+            ):
+                self.assertIs(follow.films_viser("e/p/r"), want)
 
     def test_a_recorder_is_alive_once_it_sweeps_and_dead_once_it_exits_first(self) -> None:
         stage = _stage()
@@ -149,16 +177,66 @@ class RecorderTest(unittest.TestCase):
         Path(stage.dir, "status").write_text("1")
         self.assertIn("RuntimeError: boom", follow.recorder_alive(stage, 5, 0.01))
 
+
+class QueueTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.stage = _stage()
+        self.note = Path(self.stage.dir, follow.RECORDER_FILE)
+        self.note.write_text("pending\n")
+        self.spawned: list = []
+        for p in (
+            mock.patch("leases.STORE", Path(tmp.name) / "leases.json"),
+            mock.patch("inventory.load_pools", lambda: []),
+            mock.patch("sys.stderr"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def arm_for(self, *results: tuple[str, str]) -> bool:
+        with mock.patch.object(follow, "arm_recorder", mock.Mock(side_effect=results)):
+            return follow.arm_for(
+                self.stage, "e/p/r", "S", "kick", [], spawn=lambda cmd, **k: self.spawned.append((cmd, k))
+            )
+
+    def queue(self, *results: tuple[str, str]) -> tuple[int, list]:
+        job, sleeps = json.loads(self.spawned[0][0][-1]), []
+        with mock.patch.object(follow, "arm_recorder", mock.Mock(side_effect=results)) as arm:
+            rc = follow.queue_recorder(job, sleep=sleeps.append)
+        for c in arm.call_args_list:
+            self.assertEqual(c.args[:3], ("e/p/r", "S", "kick"))
+        return rc, sleeps
+
     def test_arming_notes_the_recorder_in_the_runs_stage(self) -> None:
-        stage = _stage()
-        Path(stage.dir, follow.RECORDER_FILE).write_text("pending\n")
-        self.assertTrue(follow.wants_recorder(stage))
-        with mock.patch.object(follow, "arm_recorder", lambda *a: ("larg-a40", "/var/rec/ab")):
-            self.assertTrue(follow.arm_for(stage, "e/p/r", "S", "", []))
-        self.assertEqual(Path(stage.dir, follow.RECORDER_FILE).read_text().strip(), "larg-a40 /var/rec/ab")
-        self.assertFalse(follow.wants_recorder(stage))
-        with mock.patch.object(follow, "arm_recorder", lambda *a: ("", "no render pool")):
-            self.assertFalse(follow.arm_for(stage, "e/p/r", "S", "", []))
+        self.assertTrue(follow.wants_recorder(self.stage))
+        self.assertTrue(self.arm_for(("larg-a40", "/var/rec/ab")))
+        self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
+        self.assertFalse(follow.wants_recorder(self.stage))
+        self.assertEqual(self.spawned, [], "nothing to queue")
+
+    def test_with_no_card_free_the_recorder_queues_in_a_process_of_its_own_and_starts_when_one_frees(self) -> None:
+        self.assertFalse(self.arm_for(("", "no render pool")))
+        [(cmd, how)] = self.spawned
+        self.assertTrue(how["start_new_session"], "it outlives the launch and the training run")
+        self.assertTrue(cmd[1].endswith("follow.py"))
+        self.assertTrue(follow.wants_recorder(self.stage), "still waiting")
+        rc, sleeps = self.queue(("", "no render pool"), ("", "no render pool"), ("larg-a40", "/var/rec/ab"))
+        self.assertEqual((rc, sleeps), (0, [follow.QUEUE_POLL_S] * 2))
+        self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
+
+    def test_a_run_has_one_queue(self) -> None:
+        self.arm_for(("", "no render pool"))
+        with follow.recorder_turn("e/p/r"):
+            self.assertFalse(self.arm_for())
+            self.assertEqual(self.queue(), (0, []))
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_queue_gives_up_on_recorders_that_keep_dying_but_not_on_full_pools(self) -> None:
+        self.arm_for(("", "no render pool"))
+        died, full = ("", f"the one started on pepi:gpu3 (stage /x{follow.DIED}boom"), ("", "no render pool")
+        rc, sleeps = self.queue(died, full, full, full, full, died, died)
+        self.assertEqual((rc, len(sleeps)), (1, 6))
 
 
 class WatchTest(unittest.TestCase):
