@@ -340,9 +340,16 @@ class QueueTest(unittest.TestCase):
     def test_the_watch_of_a_run_whose_recorder_still_waits_says_so_when_training_ends(self) -> None:
         follow.recorder_event("recorder_queued", "e/p/r", "S", why=follow.FULL)
         follow.recorder_event("recorder_gave_up", "e/p/r2", "S", why="another run's")
-        follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
+        with follow.recorder_turn("e/p/r"):  # its queue process lives
+            follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
         self.assertIn("e/p/r's recorder still waits for a card", self.err.getvalue())
         self.assertNotIn("NO RECORDER", self.err.getvalue())
+
+    def test_a_queue_killed_before_it_could_say_so_is_reported_gone_not_waiting(self) -> None:
+        follow.recorder_event("recorder_queued", "e/p/r", "S", why=follow.FULL)
+        follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
+        self.assertIn("its queue process is gone", self.err.getvalue())
+        self.assertNotIn("still waits", self.err.getvalue())
 
     def test_a_run_has_one_queue_whose_lock_passes_to_its_process(self) -> None:
         procs = []

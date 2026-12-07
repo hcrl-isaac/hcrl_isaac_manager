@@ -232,11 +232,18 @@ def recorder_state(run: str) -> dict:
 
 
 def recorder_note(run: str) -> str:
-    """What a watch says about a recorder that has not started: it gave up, or still waits ("" otherwise)."""
+    """What a watch says about a recorder that has not started: ``NO RECORDER ...``, or it still waits ("" otherwise)."""
     last = recorder_state(run)
-    if last.get("kind") == "recorder_gave_up":
-        return f"NO RECORDER for {run}, so its evals and videos are missing: {last.get('why')}"
-    return f"{run}'s recorder still waits for a card" if last.get("kind") == "recorder_queued" else ""
+    if last.get("kind") == "recorder_queued":
+        with recorder_turn(run) as free:
+            if free is None:
+                return f"{run}'s recorder still waits for a card"
+            last = recorder_state(run)  # a queue logs its outcome before its lock goes
+    if last.get("kind") not in ("recorder_queued", "recorder_gave_up"):
+        return ""
+    gone = "its queue process is gone (killed, or a reboot)"
+    why = last.get("why") if last["kind"] == "recorder_gave_up" else gone
+    return f"NO RECORDER for {run}, so its evals and videos are missing: {why}"
 
 
 def _arm_once(
@@ -376,8 +383,8 @@ def _watch_once(stage: Stage, run: str, target: int, label: str, launch: Callabl
 
     def say_gave_up() -> None:  # at once, not only when training ends
         while not ended.wait(NOTE_POLL_S):
-            if recorder_state(run).get("kind") == "recorder_gave_up":
-                print(f"[res] {label}: {recorder_note(run)}", file=sys.stderr, flush=True)
+            if (note := recorder_note(run)).startswith("NO RECORDER"):
+                print(f"[res] {label}: {note}", file=sys.stderr, flush=True)
                 return
 
     threading.Thread(target=say_gave_up, daemon=True).start()
