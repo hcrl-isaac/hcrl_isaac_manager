@@ -31,6 +31,14 @@ CAUTION = {"free": 0, "held": 1, "busy": 2, "unknown": 3}
 WAIT_POLL_S = 60.0  # how often --wait probes again for a card to free
 
 
+PROBE_RETRIES = 3  # probes a claim makes while a named card is missing from a failed or partial probe
+PROBE_RETRY_S = 5.0
+
+
+class Unprobed(SystemExit):
+    """A named card is missing from a probe that failed or listed only part of a pool: absence proves nothing."""
+
+
 class Busy(SystemExit):
     """A claim refused only because the cards it wants are taken right now, which --wait retries."""
 
@@ -519,9 +527,16 @@ def claim(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple[ls.Le
     wait = getattr(args, "wait", None)
     deadline = time.monotonic() + wait if wait else None
     announced = False
+    probes = 0
     while True:
         try:
             return _claim_once(args, pools)
+        except Unprobed as exc:  # concurrent launches crowd a login: the next probe usually reads it
+            probes += 1
+            if probes >= PROBE_RETRIES:
+                raise
+            print(f"{exc.code}; probing again ({probes}/{PROBE_RETRIES - 1})", file=sys.stderr, flush=True)
+            time.sleep(PROBE_RETRY_S * probes)
         except Busy as exc:
             if wait is None:
                 raise
@@ -563,6 +578,16 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
     """One probe-and-lease attempt of :func:`claim`."""
     reports = probe_all(select_pools(pools, args.pool))
     seen = [(c, r) for r in reports for c in r.cards]
+    if not getattr(args, "any", False) and any(r.error or r.partial for r in reports):
+        for spec in args.cards:
+            parts = spec.split(":")
+            job = parts[1] if len(parts) == 3 else None
+            listed = any(
+                c.host == parts[0] and str(c.index) == parts[-1] and (job is None or c.job == job) for c, _ in seen
+            )
+            if len(parts) in (2, 3) and not listed:
+                bad = ", ".join(r.pool for r in reports if r.error or r.partial)
+                raise Unprobed(f"[res] {spec}: not in this probe, which could not fully read {bad}; nothing claimed")
     windows = lease_windows()
     refused = None
     try:
