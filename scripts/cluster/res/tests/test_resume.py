@@ -297,6 +297,20 @@ class AfterCutTest(StateTest):
         [ev_row] = self.events()
         self.assertEqual((ev_row["kind"], ev_row["new_job"], ev_row["ckpt"]), ("resumed", "105901", 1400))
 
+    def test_a_resume_keeps_the_clusters_data_and_the_robot_files_it_was_launched_with(self) -> None:
+        _, [cmd] = self.run_cut()
+        head = cmd[: cmd.index("--")]
+        self.assertIn("--keep-cluster-data", head, "a change in this workspace never blocks an unattended resume")
+        self.assertIn("--cluster-assets", head, "no robot commit recorded: the cluster's copy again")
+        refs = {"repos": {"hcrl_robots": {"commit": "abc", "dirty": 0}},
+                "shared_data": {"motion_datasets": {"commit": "d", "cluster_differs": ["motion_datasets/a.pt"]}}}  # fmt: skip
+        raw = json.dumps({"pls_refs": {"value": refs}})
+        with mock.patch.object(resume.move, "read_stage", lambda st, rel: raw):
+            once = resume.move.as_it_ran(["--holder", "S", "--cluster-assets"], _stage())
+            again = resume.move.as_it_ran(once, _stage())
+        self.assertEqual(once, ["--holder", "S", "--keep-cluster-data", "--known-differs", "motion_datasets/a.pt"])
+        self.assertEqual(again, once, "a second resume does not pile the options up")
+
     def test_a_decided_stage_leaves_the_pending_table(self) -> None:
         with resume._locked() as table:  # a released lease's run: no watch has claimed it
             table["pending"][_stage().dir] = {"holder": "Kick", "pool": "horizon", "host": "c102-007", "gpu": 2,
