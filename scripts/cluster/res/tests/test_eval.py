@@ -407,6 +407,12 @@ class SlurmTest(unittest.TestCase):
                 done = mock.Mock(returncode=0, stdout=partition, stderr="")
                 with mock.patch.object(ev.subprocess, "run", return_value=done):
                     self.assertEqual(ev.slurm_profile(label, "3566414", pools).name, want)
+        # a hold on a partition no profile submits to runs through its own cluster's profile, not another's
+        horizon = Pool("horizon", "slurm", {"login": "u@login1.horizon.tacc.utexas.edu"})
+        self.assertEqual(ev.slurm_profile("horizon (gpu-dev)", "127648", [*pools, horizon]).name, "horizon")
+        with self.assertRaises(SystemExit) as cm:
+            ev.slurm_profile("elsewhere (gpu-dev)", "127648", [*pools, horizon])
+        self.assertIn("no cluster profile", str(cm.exception.code))
         # a job neither squeue nor sacct can read (an ended hold's lease) warns and takes the first profile:
         # refusing would end a whole `pls run --watch` over one lease
         gone = mock.Mock(returncode=1, stdout="", stderr="slurm_load_jobs error: Invalid job id")

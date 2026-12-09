@@ -455,7 +455,7 @@ def keep_cut_runs(released: list[tuple[Lease, str]]) -> None:
         if not lease.job or not gpu.isdigit() or not profile:
             continue
         card = {"holder": lease.holder, "pool": profile, "host": host, "gpu": int(gpu), "job": lease.job,
-                "uuid": lease.key if ":" not in lease.key else ""}  # fmt: skip
+                "uuid": lease.key if ":" not in lease.key else "", "report": lease.report}  # fmt: skip
         rows.update({d: card for d in dict.fromkeys([*lease.stages, lease.stage]) if d})
     if not rows:
         return
