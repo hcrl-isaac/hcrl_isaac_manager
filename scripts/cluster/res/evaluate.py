@@ -36,7 +36,7 @@ import follow
 import leases as ls
 import physics_guard
 from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
-from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state
+from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state, label_profiles
 from sshslot import SSH
 
 CLUSTER_DEV = MANAGER_DIR / "scripts" / "cluster" / "cluster_dev" / "cluster_dev.sh"
@@ -1871,8 +1871,7 @@ def slurm_profile(report_pool: str, job: str, pools: list[Pool]) -> Pool:
     Returns:
         The profile's pool; its #SBATCH options are the ones `develop exec` steps onto the job with.
     """
-    names = [n.strip() for n in report_pool.partition("(")[2].rstrip(")").split(",")]
-    profiles = [p for n in names for p in pools if p.kind == "slurm" and p.name == n]
+    profiles = label_profiles(report_pool, pools)
     if not profiles:
         sys.exit(f"[res] no cluster profile for {report_pool}")
     if len(profiles) == 1:  # nothing to choose: no lookup, which an ended job's lease could not answer anyway

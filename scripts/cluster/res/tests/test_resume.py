@@ -685,6 +685,21 @@ class ReleasedLeaseTest(StateTest):
         t = found[0][1].t
         self.assertEqual((t.pool, t.host, t.gpu, t.job, t.uuid), ("horizon", "c103-021", 3, "107937", "GPU-0b4c"))
 
+    def test_a_run_cut_on_a_partition_without_a_profile_resumes_through_its_clusters(self) -> None:
+        p = mock.patch.object(resume.ls, "STORE", self.d / "leases.json")
+        p.start()
+        self.addCleanup(p.stop)
+        cut = ev.ls.Lease("9136af", "GPU-0b4c", "c127-012:0 (job 127648)", "horizon (gpu-dev)", "s", job="127648")
+        cut.stage = "/w/res-eval/0e4c"
+        ev.ls.keep_cut_runs([(cut, "job 127648 ended")])
+        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # noqa: E731
+        pools = [
+            Pool("delta", "slurm", {"login": "u@login.delta.x"}),
+            Pool("horizon", "slurm", {"login": "u@horizon.x"}),
+        ]
+        with mock.patch.object(resume.ev, "make_target", target):
+            self.assertEqual([st.t.pool for _, st in resume.pending_stages("s", pools)], ["horizon"])
+
 
 class SlurmProfileTest(unittest.TestCase):
     """A lease on a hold that already ended still maps to its cluster profile, so `pls run --watch` can resume it."""

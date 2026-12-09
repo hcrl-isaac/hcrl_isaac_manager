@@ -506,6 +506,23 @@ def profile_partitions(pools: list[Pool]) -> dict[str, list[str]]:
     return found
 
 
+def login_site(login: str) -> str:
+    """The cluster's name in its login host (``u@login1.horizon.tacc...`` -> ``horizon``)."""
+    parts = login.split("@")[-1].split(".")
+    return next((p for p in parts if not p.startswith("login")), parts[0])
+
+
+def label_profiles(label: str, pools: list[Pool]) -> list[Pool]:
+    """The profiles a cluster's report label ``site (name, ...)`` names, else every profile of that site.
+
+    A hold on a partition no profile submits to (``--partition``) is labelled with the partition's own name.
+    """
+    site, _, names = label.partition(" (")
+    slurm = [p for p in pools if p.kind == "slurm"]
+    named = [p for n in names.rstrip(")").split(",") for p in slurm if p.name == n.strip()]
+    return named or [p for p in slurm if names and login_site(p.settings.get("login", "")) == site]
+
+
 def probe_slurm_login(login: str, pools: list[Pool]) -> list[Report]:
     """Probe every job of the login's user once, for all profiles that share that login.
 
@@ -517,8 +534,7 @@ def probe_slurm_login(login: str, pools: list[Pool]) -> list[Report]:
         One report per partition the profiles submit to (or a job sits in), labelled ``site (profile, ...)``, plus one
         error report per job whose cards could not be probed; a login-wide failure is one report for the login.
     """
-    parts = login.split("@")[-1].split(".")
-    site = next((p for p in parts if not p.startswith("login")), parts[0])
+    site = login_site(login)
     label = f"{site} ({', '.join(p.name for p in pools)})"
     if not _master_alive(login):
         return [Report(label, "slurm", error=f"SSH master down: state unknown (pls connect --on {pools[0].name})")]
