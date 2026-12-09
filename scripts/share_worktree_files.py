@@ -141,7 +141,9 @@ def main() -> None:
         return
     for repo in args.repos or sorted(p for p in RESOURCES.iterdir() if (p / ".git").is_dir() and not p.is_symlink()):
         if not install(repo):
-            print(f"[share][WARN] {repo.name}: has its own {HOOK} hook; its worktrees keep full copies", file=sys.stderr)
+            print(
+                f"[share][WARN] {repo.name}: has its own {HOOK} hook; its worktrees keep full copies", file=sys.stderr
+            )
             continue
         freed = 0
         listed = _git(repo, "worktree", "list", "--porcelain").splitlines()
