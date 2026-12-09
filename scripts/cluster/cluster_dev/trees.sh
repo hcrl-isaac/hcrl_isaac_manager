@@ -272,7 +272,7 @@ cmd_stage() {  # stage [--no-space-check] [NAME] [REPO=REF|REPO=PATH ...] : uplo
             case "$repo" in
                 # an asset repo is written to by the run (URDF -> USD conversion rewrites files beside the URDF), so
                 # its files stay writable and are its own: a file hardlinked between trees would change in all of them
-                *_robots) mode=() reuse=--copy-dest ;;
+                *_robots) mode=(--chmod=Fu+w) reuse=--copy-dest ;;
                 *) reuse=--link-dest ;;
             esac
             while IFS= read -r prev; do

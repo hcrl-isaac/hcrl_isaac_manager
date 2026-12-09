@@ -75,7 +75,9 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   (motion data to `motion_datasets`, a Hugging Face dataset repo; exported policies to their task repo, via Git LFS),
   or a remote run cannot see it. A repo's `dependencies.yaml` names where each data repo is fetched from.
 - **Worktrees:** `pls run --wt <set> -- ...` runs a set of repo worktrees (`scripts/worktree_env.py`). Keep repo
-  worktrees under `resources/<repo>/worktrees/`, and pass absolute paths to `git worktree add`.
+  worktrees under `resources/<repo>/worktrees/`, and pass absolute paths to `git worktree add`. A repo's
+  worktrees share one read-only copy of each large policy, dataset and mesh (a git hook that `pls resolve`
+  installs): to change such a file, delete it and write a new one.
 
 ## Isaac Lab traps
 
