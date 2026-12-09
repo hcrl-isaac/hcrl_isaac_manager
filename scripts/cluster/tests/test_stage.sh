@@ -215,6 +215,10 @@ at="$(ls -d "$R"/trees/assets1-* 2>/dev/null | head -1)"
 check "with the ref's content" "grep -qx 'mass 1.82' '$at/resources/ssti_robots/shank.urdf'"
 check "its files stay writable for the run's conversions" "[ -w '$at/resources/ssti_robots/shank.urdf' ]"
 check "while code repos stay read-only" "[ ! -w '$at/resources/hcrl_isaaclab/code.py' ]"
+git -C "$A" worktree add -q --detach "$T/robots_wt" main
+chmod a-w "$T/robots_wt/shank.urdf"  # as a worktree's shared meshes are
+dev stage assets3 ssti_robots="$T/robots_wt" > "$T/out_a3" 2>&1
+check "even where the worktree's are read-only" "[ -w '$(ls -d "$R"/trees/assets3-* 2>/dev/null | head -1)/resources/ssti_robots/shank.urdf' ]"
 dev stage assets2 ssti_robots=heavy > "$T/out_a2" 2>&1
 at2="$(ls -d "$R"/trees/assets2-* 2>/dev/null | head -1)"
 check "and no file is shared with another tree" \
