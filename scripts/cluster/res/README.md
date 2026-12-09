@@ -161,7 +161,7 @@ pls run --on any --holder "<session>" --cmd -- nvidia-smi                       
   async (`--eval`/`--video async`), then stays on `scripts/tools/watch_run.sh` until the run ends. Its exit is the
   watch's verdict (0 only once the run finished), which wakes the session that launched it; stopping the watch leaves
   the run. The recorder (`video_recorder.py --mode async --follow --only_run <id>`) takes a shared card
-  (`--share-mine --min-free-gb 12`: beside your own runs only, never another user's) of the first pool that sets
+  (`--share-recorders --min-free-gb 12`: beside other recorders only, never a training run) of the first pool that sets
   `recorder_root` (an Isaac Lab install root on its hosts) and can start one, with the run's `--wt`, and ends when the
   run does. A run is filmed with RTX, so only on pools with `render = true`, unless its task sets
   `RecordingCfg.format = "viser"`: that run records viser states, on a pool without `render` first.

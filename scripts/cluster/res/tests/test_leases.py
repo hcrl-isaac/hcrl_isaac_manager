@@ -730,6 +730,26 @@ class CommandTest(CommandBase):
         with self.assertRaises(SystemExit):
             self.claim(any=True, share_mine=True, min_free_gb=10, holder="b")
 
+    def test_a_recorder_shares_a_card_only_with_other_recorders(self) -> None:
+        """Beside the holder's own training a recorder would slow it: --share-recorders joins recorder-only cards."""
+        import getpass
+
+        from probe import Proc
+
+        self.cards = [card(index=1), card(index=2)]
+        self.claim("mckennie:1")  # a training run's lease
+        self.claim("mckennie:2", recorder=True)
+        training, filming = card(index=1, state="busy"), card(index=2, state="busy")
+        training.procs = [Proc(pid=11, mem_mib=20000, user=getpass.getuser(), cmd="train.py")]
+        filming.procs = [Proc(pid=12, mem_mib=20000, user=getpass.getuser(), cmd="video_recorder.py")]
+        self.cards = [training]
+        with self.assertRaises(SystemExit):
+            self.claim(any=True, share_recorders=True, recorder=True, min_free_gb=10, holder="b")
+        self.cards = [training, filming]
+        self.claim(any=True, share_recorders=True, recorder=True, min_free_gb=10, holder="b")
+        joined = [x for x in self.leases() if x.holder == "b"]
+        self.assertEqual([(x.card, x.recorder, x.shared) for x in joined], [("mckennie:2", True, True)])
+
     def test_share_never_takes_a_card_no_run_can_start_on(self) -> None:
         """A card CUDA hides (or numbers apart) is held; --share must not read it as a busy card with room."""
         bad = card(index=2, state="held")

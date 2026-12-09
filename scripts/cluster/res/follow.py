@@ -174,7 +174,15 @@ def arm_recorder(
     why = FULL if rooted else NO_POOL
     video = ["--video_format", "viser"] if viser else [RECORDER_KIT]
     for pool in sorted(rooted, key=lambda p: bool(p.settings.get("render"))):  # viser leaves the RTX cards free
-        cmd = [sys.executable, str(HERE / "evaluate.py"), "--any", "--pool", pool.name, "--share-mine", "--min-free-gb"]
+        cmd = [
+            sys.executable,
+            str(HERE / "evaluate.py"),
+            "--any",
+            "--pool",
+            pool.name,
+            "--share-recorders",
+            "--min-free-gb",
+        ]
         cmd += [str(RECORDER_GB), "--root", pool.settings["recorder_root"], "--holder", holder, "--detach"]
         cmd += [*(["--wt", wt] if wt else []), RECORDER, "--", "--mode", "async", "--follow", "--only_run", run_id]
         cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", *video]

@@ -2459,6 +2459,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             min_free_gb=args.min_free_gb,
             share=args.share,
             share_mine=args.share_mine,
+            share_recorders=args.share_recorders,
+            recorder=os.path.basename(script) in RTX_RECORDERS,
             pool=args.pool,
             holder=args.holder,
             note=args.note or f"pls run {os.path.basename(script)}",
@@ -2727,6 +2729,11 @@ def parser() -> argparse.ArgumentParser:
         "--share-mine",
         action="store_true",
         help="like --share, but only beside your own processes (another of your sessions' runs), never another user's",
+    )
+    ev.add_argument(
+        "--share-recorders",
+        action="store_true",
+        help="like --share-mine, but only on cards that hold nothing but recorders (never a training run)",
     )
     ev.add_argument("--holder", required=True, help="your session name")
     ev.add_argument(
