@@ -96,16 +96,37 @@ _set_has_data() {  # _set_has_data SET : whether any data repo has a worktree of
     return 1
 }
 
-cmd_data() {  # data [--wt SET [--keep-existing]] : add the data repos' new files to the cluster's shared copy
+# The training files whose content differs between this workspace and the cluster's shared copy, one "repo/file" per
+# line. A push keeps mtimes, so only a file whose size or mtime differs is hashed.
+_stale_data() {
+    local repo src skip maybe
+    for repo in "${TREE_DATA_REPOS[@]}"; do
+        src="${LOCAL_ISAACLAB_DIR}/resources/${repo}"
+        [ -d "$src" ] || continue
+        skip="$(_lfs_pointers "$src")"
+        maybe="$(set -o pipefail; _data_rsync "$repo" "$src" "$skip" -n --out-format='%i %n' | sed -nE 's/^<f[^+]{9} //p')" || return 1
+        [ -n "$maybe" ] || continue
+        (set -o pipefail; printf '%s\n' "$maybe" | rsync -n --checksum --out-format='%i %n' --files-from=- \
+            -e "ssh ${SSH_OPTS[*]}" "${src}/" "${CLUSTER_LOGIN}:${REMOTE_ISAACLAB_DIR}/resources/${repo}/" |
+            sed -nE "s|^<f[^ ]* |${repo}/|p") || return 1
+    done
+}
+
+cmd_data() {  # data [--check | --wt SET [--keep-existing]] : add the data repos' new files to the cluster's shared copy
     local set="" keep=""
     case "${1:-}" in
         "") ;;
+        --check)
+            [ $# -eq 1 ] || { err "data --check takes no other argument"; exit 1; }
+            ensure_master >&2
+            _stale_data || { err "could not compare the data repos with the cluster's copy"; exit 1; }
+            return ;;
         --wt)
             [ -n "${2:-}" ] || { err "data --wt takes one worktree-set name"; exit 1; }
             set="$2"
             case "${3:-}" in "") ;; --keep-existing) keep=1 ;; *) err "data --wt SET takes only --keep-existing"; exit 1 ;; esac
             [ $# -le 3 ] || { err "data --wt SET takes only --keep-existing"; exit 1; } ;;
-        *) err "data takes no arguments but --wt SET [--keep-existing]"; exit 1 ;;
+        *) err "data takes no arguments but --check, or --wt SET [--keep-existing]"; exit 1 ;;
     esac
     if [ -n "$set" ] && ! _set_has_data "$set"; then
         err "no data repo has worktrees/${set}: nothing of the set to add"; exit 1
@@ -242,7 +263,7 @@ cmd_stage() {  # stage [--no-space-check] [NAME] [REPO=REF|REPO=PATH ...] : uplo
     else
         STAGE_PART="${tree}.partial.$$"
         on_login "mkdir -p '${STAGE_PART}/resources' '${STAGE_PART}/scripts/cluster/cluster_dev'" || exit 1
-        local entry links mode prev d
+        local entry links mode reuse prev d
         for entry in "${srcs[@]}"; do
             repo="${entry%%=*}"; src="${entry#*=}"
             log "Uploading ${repo} -> ${STAGE_PART}/resources/${repo}"
@@ -251,12 +272,13 @@ cmd_stage() {  # stage [--no-space-check] [NAME] [REPO=REF|REPO=PATH ...] : uplo
             case "$repo" in
                 # an asset repo is written to by the run (URDF -> USD conversion rewrites files beside the URDF), so
                 # its files stay writable and are its own: a file hardlinked between trees would change in all of them
-                *_robots) mode=() ;;
-                *) while IFS= read -r prev; do
-                       [ -n "$prev" ] && links+=(--link-dest="${prev}/")
-                   done < <(on_login "for d in \$(ls -1dt '${TREES_DIR}'/*/resources/'${repo}' 2>/dev/null); do \
-                       case \"\$d\" in *.partial.*) continue ;; esac; [ -L \"\$d\" ] || echo \"\$d\"; done | head -3") ;;
+                *_robots) mode=(--chmod=Fu+w) reuse=--copy-dest ;;
+                *) reuse=--link-dest ;;
             esac
+            while IFS= read -r prev; do
+                [ -n "$prev" ] && links+=("${reuse}=${prev}/")
+            done < <(on_login "for d in \$(ls -1dt '${TREES_DIR}'/*/resources/'${repo}' 2>/dev/null); do \
+                case \"\$d\" in *.partial.*) continue ;; esac; [ -L \"\$d\" ] || echo \"\$d\"; done | head -3")
             _tree_files "$src" | rsync -rlp "${mode[@]}" --checksum --info=progress2 --from0 --files-from=- "${links[@]}" \
                 -e "ssh ${SSH_OPTS[*]}" "${src}/" "${CLUSTER_LOGIN}:${STAGE_PART}/resources/${repo}/" || exit 1
             for d in "${TREE_RW_DIRS[@]}"; do on_login "mkdir -p '${STAGE_PART}/resources/${repo}/${d}'" || exit 1; done

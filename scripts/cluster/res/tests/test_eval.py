@@ -407,6 +407,12 @@ class SlurmTest(unittest.TestCase):
                 done = mock.Mock(returncode=0, stdout=partition, stderr="")
                 with mock.patch.object(ev.subprocess, "run", return_value=done):
                     self.assertEqual(ev.slurm_profile(label, "3566414", pools).name, want)
+        # a hold on a partition no profile submits to runs through its own cluster's profile, not another's
+        horizon = Pool("horizon", "slurm", {"login": "u@login1.horizon.tacc.utexas.edu"})
+        self.assertEqual(ev.slurm_profile("horizon (gpu-dev)", "127648", [*pools, horizon]).name, "horizon")
+        with self.assertRaises(SystemExit) as cm:
+            ev.slurm_profile("elsewhere (gpu-dev)", "127648", [*pools, horizon])
+        self.assertIn("no cluster profile", str(cm.exception.code))
         # a job neither squeue nor sacct can read (an ended hold's lease) warns and takes the first profile:
         # refusing would end a whole `pls run --watch` over one lease
         gone = mock.Mock(returncode=1, stdout="", stderr="slurm_load_jobs error: Invalid job id")
@@ -1145,6 +1151,66 @@ class SlurmEvalTest(Isolated):
         ev.stage_tree.assert_called_once()
         self.assertEqual(ev.stage_tree.call_args.args[1], {"hcrl_isaaclab": head.stdout.strip()})
         self.assertIn("(main checkout HEAD)", (self._stage() / "MANIFEST").read_text())
+
+    def test_an_asset_repo_the_set_lacks_ships_at_its_main_checkouts_head_and_is_recorded(self) -> None:
+        """A cluster with no `default` tree would give the run its old shared copy (Delta's t1.urdf)."""
+        robots = self.main_repo.parent / "hcrl_robots"
+        _git_repo(robots)
+        head = subprocess.run(
+            ["git", "-C", str(robots), "rev-parse", "HEAD"], capture_output=True, text=True
+        ).stdout.strip()
+        rc, out = self._eval("--detach")
+        self.assertEqual(rc, 0, out)
+        stage = self._stage()
+        self._status(stage)
+        self.assertEqual(ev.stage_tree.call_args.args[2], {"hcrl_robots": head})
+        refs = json.loads((stage / "wandb_config.yaml").read_text())["pls_refs"]["value"]
+        self.assertEqual(refs["repos"]["hcrl_robots"], {"commit": head, "dirty": 0})
+        self.assertIn(f"hcrl_robots {robots} {head[:12]} (data, main checkout HEAD)", (stage / "MANIFEST").read_text())
+
+    def test_a_cluster_whose_shared_data_differs_is_refused_unless_kept_and_then_recorded(self) -> None:
+        _git_repo(self.main_repo.parent / "motion_datasets")
+        with mock.patch.object(ev, "stale_data", return_value=["motion_datasets/lafan1/a.pt"]):
+            rc, out = self._eval("--detach")
+            self.assertIn("motion_datasets/lafan1/a.pt", str(rc) + out)
+            self.assertIn("pls stage --on amd-rtx data", str(rc) + out)
+            self.assertEqual(self._leases(), [], "the refusal gives the card back")
+            ev.stage_tree.assert_not_called()
+            rc, out = self._eval("--detach", "--keep-cluster-data")
+        self.assertEqual(rc, 0, out)
+        stage = self._stage()
+        self._status(stage)
+        shared = json.loads((stage / "wandb_config.yaml").read_text())["pls_refs"]["value"]["shared_data"]
+        self.assertEqual(shared["motion_datasets"]["cluster_differs"], ["motion_datasets/lafan1/a.pt"])
+        self.assertEqual(len(shared["motion_datasets"]["commit"]), 40)
+        self.assertIn("WARNING", out)
+
+    def test_a_relaunch_runs_on_differing_or_unreadable_data_and_warns_only_of_what_is_new(self) -> None:
+        robots = self.main_repo.parent / "hcrl_robots"
+        _git_repo(robots)
+        _git_repo(self.main_repo.parent / "motion_datasets")
+        t = mock.Mock(pool="amd-rtx")
+        for stale, want in (
+            (["motion_datasets/a.pt"], ""),
+            (["motion_datasets/a.pt", "motion_datasets/b.pt"], "motion_datasets/b.pt"),
+            (None, "could not compare"),
+        ):
+            err = io.StringIO()
+            with mock.patch.object(ev, "stale_data", return_value=stale), contextlib.redirect_stderr(err):
+                ev.refuse_stale_data(t, True, ["motion_datasets/a.pt"])
+            self.assertIn(want, err.getvalue())
+            self.assertEqual("WARNING" in err.getvalue(), bool(want))
+            self.assertNotIn("a.pt", err.getvalue())
+        with mock.patch.object(ev, "stale_data", return_value=["motion_datasets/a.pt"]):
+            rc, out = self._eval("--detach", "--keep-cluster-data", "--cluster-assets")
+        self.assertEqual(rc, 0, out)
+        stage = self._stage()
+        self._status(stage)
+        self.assertEqual(ev.stage_tree.call_args.args[2], {}, "no robot repo from here: the cluster's, as it launched")
+        self.assertNotIn(
+            "hcrl_robots", json.loads((stage / "wandb_config.yaml").read_text())["pls_refs"]["value"]["repos"]
+        )
+        self.assertIn("recorded no robot repo commit", out)
 
     def test_a_repo_that_is_not_a_git_checkout_runs_the_clusters_copy(self) -> None:
         """Nothing to ship at a commit: the run uses the cluster's copy, and the MANIFEST says why."""

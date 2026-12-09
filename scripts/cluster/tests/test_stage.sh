@@ -215,6 +215,10 @@ at="$(ls -d "$R"/trees/assets1-* 2>/dev/null | head -1)"
 check "with the ref's content" "grep -qx 'mass 1.82' '$at/resources/ssti_robots/shank.urdf'"
 check "its files stay writable for the run's conversions" "[ -w '$at/resources/ssti_robots/shank.urdf' ]"
 check "while code repos stay read-only" "[ ! -w '$at/resources/hcrl_isaaclab/code.py' ]"
+git -C "$A" worktree add -q --detach "$T/robots_wt" main
+chmod a-w "$T/robots_wt/shank.urdf"  # as a worktree's shared meshes are
+dev stage assets3 ssti_robots="$T/robots_wt" > "$T/out_a3" 2>&1
+check "even where the worktree's are read-only" "[ -w '$(ls -d "$R"/trees/assets3-* 2>/dev/null | head -1)/resources/ssti_robots/shank.urdf' ]"
 dev stage assets2 ssti_robots=heavy > "$T/out_a2" 2>&1
 at2="$(ls -d "$R"/trees/assets2-* 2>/dev/null | head -1)"
 check "and no file is shared with another tree" \
@@ -265,6 +269,18 @@ check "--keep-existing adds the set's new files" "[ $rc = 0 ] && grep -qx branch
 check "and leaves a file already there as it was, saying so" \
     "grep -qx pt '$R/resources/motion_datasets/clips/walk.pt' && grep -q 'walk.pt differs on the cluster' '$T/out_dwt'"
 check "its worktrees dir is not copied" "[ ! -e '$R/resources/motion_datasets/worktrees' ]"
+
+# `data --check` names the files whose content differs from the workspace's, and only those; it changes nothing
+dev data --check > "$T/out_chk0" 2>/dev/null; rc=$?
+check "data --check finds nothing after a push" "[ $rc = 0 ] && [ ! -s '$T/out_chk0' ]"
+cp "$R/resources/motion_datasets/clips/walk.pt" "$T/walk_keep"
+printf 'PT\n' > "$R/resources/motion_datasets/clips/walk.pt"  # same size, other content
+touch -d 2020-01-01 "$R/resources/motion_datasets/clips/walk.pt" "$R/resources/motion_datasets/clips/walk.manifest.json"
+dev data --check > "$T/out_chk1" 2>/dev/null; rc=$?
+check "data --check names a changed file of the same size, not one that only has another mtime" \
+    "[ $rc = 0 ] && [ \"\$(cat '$T/out_chk1')\" = motion_datasets/clips/walk.pt ]"
+check "and leaves it alone" "grep -qx PT '$R/resources/motion_datasets/clips/walk.pt'"
+cp "$T/walk_keep" "$R/resources/motion_datasets/clips/walk.pt"
 echo pq > "$md/clips/walk.pt"  # a same-size change, as a retrained policy of one architecture is
 dev data --wt t2 > "$T/out_dwt4" 2>&1; rc=$?
 check "a same-size changed file is refused too" "[ $rc != 0 ] && grep -q 'clips/walk.pt' '$T/out_dwt4'"

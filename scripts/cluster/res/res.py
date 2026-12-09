@@ -21,6 +21,7 @@ from probe import (
     Card,
     Report,
     box_cpu_state,
+    label_profiles,
     probe_local,
     probe_ray,
     probe_slurm_login,
@@ -310,9 +311,7 @@ def slurm_live(leases: list[ls.Lease], pools: list[Pool]) -> set[str]:
 
     by_pool: dict[str, list[ls.Lease]] = {}
     for x in leases:
-        # a cluster's label is "<name> (<profile>, ...)"; its pools are the profiles (horizon, amd-rtx, rtx-small)
-        names = [n.strip() for n in x.report.partition("(")[2].rstrip(")").split(",") if n.strip()] or [x.report]
-        pool = next((p for n in names for p in pools if p.kind == "slurm" and p.name == n), None)
+        pool = next(iter(label_profiles(x.report, pools)), None)
         if pool is not None:
             by_pool.setdefault(pool.name, []).append(x)
     live: set[str] = set()
@@ -570,7 +569,7 @@ def stage_dir(stage: str, card: Card, pools: list[Pool]) -> str:
         return stage
     import evaluate as ev
 
-    pool = pool_for_label(card.pool, pools)
+    pool = pool_for_label(card.pool, pools) or next(iter(label_profiles(card.pool, pools)), None)
     if pool is None:
         sys.exit(f"[res] --stage {stage}: pass the stage's full path (no pool named {card.pool!r} to resolve it in)")
     t = ev.make_target(pool, card.host, card.index, card.job, card.uuid)

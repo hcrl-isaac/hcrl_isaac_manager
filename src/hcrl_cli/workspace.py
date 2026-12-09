@@ -192,6 +192,7 @@ def resolve(args: list[str]) -> None:
     """Merge selection + committed defaults -> gitman.yaml, fetch every repo under resources/, then pull LFS files."""
     run([VENV_PY, "scripts/configure_workspace.py"], echo=True)  # ensure a workspace.yaml exists (no prompt)
     run([VENV_PY, "scripts/resolve_workspace.py", "--manifest", "workspace.yaml", "--update", *args], echo=True)
+    run([VENV_PY, "scripts/share_worktree_files.py", "--install"], check=False)  # worktrees share large files
     # materialize LFS in every fetched repo (repos cloned before git-lfs was active hold pointers)
     if not shutil.which("git-lfs"):
         print("[resolve][WARN] git-lfs missing -- LFS files stay as pointers; run 'pls deps' to install it.")

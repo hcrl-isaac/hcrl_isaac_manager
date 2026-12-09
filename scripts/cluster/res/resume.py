@@ -24,7 +24,7 @@ import evaluate as ev
 import leases as ls
 import move
 import res
-from probe import MASTER_OPTS, SSH_OPTS
+from probe import MASTER_OPTS, SSH_OPTS, label_profiles
 from sshslot import SSH
 
 CUT_STATES = ("TIMEOUT", "NODE_FAIL", "PREEMPTED")  # sacct states a hold ends in without anyone asking
@@ -87,8 +87,9 @@ def pending_stages(holder: str, pools: list) -> list[tuple[str, ev.Stage]]:
     by_name = {p.name: p for p in pools}
     out = []
     for d, r in rows:
-        if r["pool"] in by_name:
-            stage = ev.Stage(ev.make_target(by_name[r["pool"]], r["host"], r["gpu"], r["job"], r["uuid"]))
+        pool = by_name.get(r["pool"]) or next(iter(label_profiles(r.get("report", ""), pools)), None)
+        if pool is not None:
+            stage = ev.Stage(ev.make_target(pool, r["host"], r["gpu"], r["job"], r["uuid"]))
             stage.dir = d
             out.append((f"resume:{r['job']}", stage))
     return out
@@ -527,6 +528,7 @@ def _relaunch(
     own_hold: bool = True,
 ) -> ev.Stage | None:
     opts, script, args = launch
+    opts = move.as_it_ran(opts, stage)
     url, _, total = state
     drop = f"pls res drop --on {stage.t.pool} {new_job}"
     resume = ["--load_run", move.load_run_url(url), "--checkpoint", f"model_{ckpt}.pt",

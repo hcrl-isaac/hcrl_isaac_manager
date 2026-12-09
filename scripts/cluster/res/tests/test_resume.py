@@ -297,6 +297,20 @@ class AfterCutTest(StateTest):
         [ev_row] = self.events()
         self.assertEqual((ev_row["kind"], ev_row["new_job"], ev_row["ckpt"]), ("resumed", "105901", 1400))
 
+    def test_a_resume_keeps_the_clusters_data_and_the_robot_files_it_was_launched_with(self) -> None:
+        _, [cmd] = self.run_cut()
+        head = cmd[: cmd.index("--")]
+        self.assertIn("--keep-cluster-data", head, "a change in this workspace never blocks an unattended resume")
+        self.assertIn("--cluster-assets", head, "no robot commit recorded: the cluster's copy again")
+        refs = {"repos": {"hcrl_robots": {"commit": "abc", "dirty": 0}},
+                "shared_data": {"motion_datasets": {"commit": "d", "cluster_differs": ["motion_datasets/a.pt"]}}}  # fmt: skip
+        raw = json.dumps({"pls_refs": {"value": refs}})
+        with mock.patch.object(resume.move, "read_stage", lambda st, rel: raw):
+            once = resume.move.as_it_ran(["--holder", "S", "--cluster-assets"], _stage())
+            again = resume.move.as_it_ran(once, _stage())
+        self.assertEqual(once, ["--holder", "S", "--keep-cluster-data", "--known-differs", "motion_datasets/a.pt"])
+        self.assertEqual(again, once, "a second resume does not pile the options up")
+
     def test_a_decided_stage_leaves_the_pending_table(self) -> None:
         with resume._locked() as table:  # a released lease's run: no watch has claimed it
             table["pending"][_stage().dir] = {"holder": "Kick", "pool": "horizon", "host": "c102-007", "gpu": 2,
@@ -670,6 +684,21 @@ class ReleasedLeaseTest(StateTest):
         )
         t = found[0][1].t
         self.assertEqual((t.pool, t.host, t.gpu, t.job, t.uuid), ("horizon", "c103-021", 3, "107937", "GPU-0b4c"))
+
+    def test_a_run_cut_on_a_partition_without_a_profile_resumes_through_its_clusters(self) -> None:
+        p = mock.patch.object(resume.ls, "STORE", self.d / "leases.json")
+        p.start()
+        self.addCleanup(p.stop)
+        cut = ev.ls.Lease("9136af", "GPU-0b4c", "c127-012:0 (job 127648)", "horizon (gpu-dev)", "s", job="127648")
+        cut.stage = "/w/res-eval/0e4c"
+        ev.ls.keep_cut_runs([(cut, "job 127648 ended")])
+        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # noqa: E731
+        pools = [
+            Pool("delta", "slurm", {"login": "u@login.delta.x"}),
+            Pool("horizon", "slurm", {"login": "u@horizon.x"}),
+        ]
+        with mock.patch.object(resume.ev, "make_target", target):
+            self.assertEqual([st.t.pool for _, st in resume.pending_stages("s", pools)], ["horizon"])
 
 
 class SlurmProfileTest(unittest.TestCase):
