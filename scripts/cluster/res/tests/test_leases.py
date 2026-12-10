@@ -765,6 +765,21 @@ class CommandTest(CommandBase):
             with self.subTest(mode), self.assertRaises(SystemExit):
                 self.claim(any=True, min_free_gb=10, holder="b", **{mode: True})
 
+    def test_the_holders_own_training_never_joins_its_recorder_card(self) -> None:
+        """Sharing a named card joins the caller's own lease only when both run recorders, or neither does."""
+        import getpass
+
+        from probe import Proc
+
+        self.cards = [card(index=2)]
+        self.claim("mckennie:2", recorder=True)
+        filming = card(index=2, state="busy")
+        filming.procs = [Proc(pid=12, mem_mib=20000, user=getpass.getuser(), cmd="video_recorder.py")]
+        self.cards = [filming]
+        with self.assertRaises(SystemExit):
+            self.claim("mckennie:2", share_mine=True, min_free_gb=2)
+        self.claim("mckennie:2", share_recorders=True, recorder=True, min_free_gb=2)
+
     def test_share_never_takes_a_card_no_run_can_start_on(self) -> None:
         """A card CUDA hides (or numbers apart) is held; --share must not read it as a busy card with room."""
         bad = card(index=2, state="held")

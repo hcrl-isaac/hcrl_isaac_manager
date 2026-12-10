@@ -485,6 +485,9 @@ def _choose(
             raise Busy(
                 f"[res] {spec} has {free_gb:.1f} GB free, under --min-free-gb {args.min_free_gb:g}; nothing claimed"
             )
+        if mine_already and share and taken[key].recorder != getattr(args, "recorder", False):
+            # a recorder and a training run never share a card, even under one holder
+            raise Busy(f"[res] {spec} runs your {'recorder' if taken[key].recorder else 'training'}; nothing claimed")
         if key in yielding or (mine_already and share):  # sharing joins the caller's lease, even one just taken
             if key not in {ls.card_key(c) for c, _ in chosen}:
                 chosen.append((card, rep))
