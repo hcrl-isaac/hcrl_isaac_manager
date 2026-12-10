@@ -58,7 +58,7 @@ class Lease:
         key: Unique card key (uuid, or host:job:index when the card has none).
         card: Card shown to people, `host:gpu` (plus `job` on SLURM).
         report: Probe report the card was seen in (pool, host or SLURM login group).
-        holder: Who holds it (session name).
+        holder: Who holds it (project, or project/thread).
         owner: OS user whose processes count as the holder's ("" = cannot attribute, e.g. Ray).
         job: SLURM job id of the card's allocation ("" elsewhere).
         note: What it is for.
@@ -82,8 +82,8 @@ class Lease:
             run stages and boots, so this, not the card, says the lease is in use.
         shared: Claimed with ``--share`` on a card other processes use: theirs are no conflict, and only the
             holder's own processes keep the lease alive.
-        neighbors: PIDs on a shared card at the claim: another session's run under the same login is no activity.
-        open: The holder lets other sessions ``--share`` the card beside its runs (``pls res open``); each of them
+        neighbors: PIDs on a shared card at the claim: another holder's run under the same login is no activity.
+        open: The holder lets other holders ``--share`` the card beside its runs (``pls res open``); each of them
             takes a lease of its own there.
         joined: Local `pls run` processes that run on the lease beside the one that claimed it (``--share`` on the
             holder's own card); the lease stays held while any of them lives.
@@ -175,7 +175,7 @@ class Reservation:
 
     Args:
         id: Short reservation id.
-        holder: Who has priority (session name).
+        holder: Who has priority (project, or project/thread).
         keys: Comma-separated card keys of the named cards ("" for a pool reservation).
         cards: The named cards as people read them (``host:gpu``, comma-separated).
         pool: Pool-name prefix of a pool reservation ("" for named cards).
@@ -302,10 +302,10 @@ def my_logins(pools: list) -> set[str]:
 
 
 def check_holder(holder: str, pools: list) -> None:
-    """Exit when ``holder`` is a login (this machine's, or a pool's) rather than a session name."""
+    """Exit when ``holder`` is a login (this machine's, or a pool's) rather than a holder name."""
     logins = my_logins(pools)
     if holder.strip().lower() in {x.lower() for x in logins}:
-        sys.exit(f"[res] --holder {holder!r} is a login, not a session: name the session that holds the card")
+        sys.exit(f"[res] --holder {holder!r} is a login: name the project (or project/thread) that holds the card")
 
 
 def card_key(card: Card) -> str:
@@ -591,7 +591,7 @@ def new_cpu_lease(
         report: The box's report label, ``<pool>/<host>``.
         host: The box.
         owner: The ssh user the run runs as.
-        holder: Who holds it (session name).
+        holder: Who holds it (project, or project/thread).
         note: What it is for.
         cpus: How many cores.
         cores: Which cores.

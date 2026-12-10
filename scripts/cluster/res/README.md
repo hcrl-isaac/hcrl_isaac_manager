@@ -27,17 +27,17 @@ A lease says who is using a card. There is no daemon: every `pls res` call recon
 probe, so a lease's state only changes when someone runs `res`.
 
 ```bash
-pls res claim box1:1 --holder "<session>" --note "T1 kick seed 3"   # host:gpu (host:job:gpu on SLURM)
-pls res claim --any --count 2 --min-free-gb 40 --pool lab --holder "<session>"
-pls res claim gpub065:2 --holder "<session>" --for 2h                   # time-boxed interactive work
+pls res claim box1:1 --holder "<holder>" --note "T1 kick seed 3"   # host:gpu (host:job:gpu on SLURM)
+pls res claim --any --count 2 --min-free-gb 40 --pool lab --holder "<holder>"
+pls res claim gpub065:2 --holder "<holder>" --for 2h                   # time-boxed interactive work
 pls res leases                                                          # list (no probe)
-pls res release <id|host:gpu|host:job:gpu> --holder "<session>"         # --force for someone else's
-pls res transfer <id|host:gpu> --holder "<you>" --to "<session>"        # hand a lease over (--force: not yours)
+pls res release <id|host:gpu|host:job:gpu> --holder "<holder>"         # --force for someone else's
+pls res transfer <id|host:gpu> --holder "<you>" --to "<holder>"        # hand a lease over (--force: not yours)
 pls res own <hold job> --pool <cluster> --holder "<you>"                 # record a hold as yours: auto-resume takes its free cards
-pls res open <id|host:gpu> --holder "<you>" [--close]                     # let other sessions --share it beside your runs
+pls res open <id|host:gpu> --holder "<you>" [--close]                    # let other holders --share it beside your runs
 pls res extend <id|host:gpu> --holder "<you>" --for 30h                # a new time box from now (none: no box)
-pls res claim gpub065:0 --adopt --run ni2cb9af --holder "<session>"     # take over a busy card's running run
-pls res claim box1:0 --share --min-free-gb 10 --holder "<session>"      # a small job beside a card's other user
+pls res claim gpub065:0 --adopt --run ni2cb9af --holder "<holder>"     # take over a busy card's running run
+pls res claim box1:0 --share --min-free-gb 10 --holder "<holder>"      # a small job beside a card's other user
 ```
 
 - A handover moves the lease (`transfer`, which records the previous holder) instead of releasing and reclaiming:
@@ -46,7 +46,7 @@ pls res claim box1:0 --share --min-free-gb 10 --holder "<session>"      # a smal
   adopted lease starts active, so its run renews it and the run's end releases it as usual. `--run` records the run
   a lease covers.
 - `--share` (claim or `pls run`) leases a card someone else's processes use when it has `--min-free-gb` free, for a
-  small job beside them; `--any --share` takes fully free cards first. It never shares a card another session
+  small job beside them; `--any --share` takes fully free cards first. It never shares a card another holder
   leased. Only the holder's own processes started after the claim keep a shared lease alive (a neighbor under the
   same login does not), so it lapses like any idle lease once its run ends.
 - `release` refuses a lease a live `pls run --jobs` batch is working through, since its next jobs need it (`--force`
@@ -81,19 +81,19 @@ Priority is a reservation in `res`, not a promise to remember: it never leaves c
 cards meanwhile; their leases *yield*, and move to the priority holder when it claims the cards.
 
 ```bash
-pls res reserve --pool amd-rtx --count 8 --eta 10m-60m --holder "<session>" --note "BFM-Zero retrain (Emily)"
-pls res reserve c571-003:0 c571-003:1 --eta 2h --holder "<session>"   # named cards instead of N of a pool
-pls res reserve --pool amd-rtx --count 8 --eta now --holder "<session>"   # same holder and scope: updates the ETA
-pls res claim --any --pool amd-rtx --count 8 --holder "<session>"       # takes free reserved cards, then yielding ones
-pls res reserve --end [<id>] --holder "<session>"                          # end it early
+pls res reserve --pool amd-rtx --count 8 --eta 10m-60m --holder "<holder>" --note "BFM-Zero retrain (Emily)"
+pls res reserve c571-003:0 c571-003:1 --eta 2h --holder "<holder>"   # named cards instead of N of a pool
+pls res reserve --pool amd-rtx --count 8 --eta now --holder "<holder>"   # same holder and scope: updates the ETA
+pls res claim --any --pool amd-rtx --count 8 --holder "<holder>"       # takes free reserved cards, then yielding ones
+pls res reserve --end [<id>] --holder "<holder>"                          # end it early
 ```
 
 - `--eta` is when the cards are needed: `now`, `30m`, or a window such as `10m-60m`. `--for` caps the priority
   (default 24h); it also ends once its holder has claimed cards under it and holds none of them again, i.e. the
   prioritized run is done and released (or went idle). `status` and `leases` show each reservation, the
   ETA, and the leases that yield to it.
-- Reserving marks the leases already on those cards as yielding and prints their holders. **The priority session
-  messages each of them with the ETA**, and again when it moves the ETA: `res` cannot message a session itself.
+- Reserving marks the leases already on those cards as yielding and prints their holders. **The priority holder
+  tells each of them the ETA**, and again when it moves the ETA: `res` cannot message a holder itself.
 - A claim by anyone else on a reserved card succeeds, warns that it yields and when, and marks the lease. `--any`
   takes unreserved cards first. A `pls run --on` job whose lease yields prints `[res] YIELD ...` in its output, and
   `[res] PREEMPTED ...` once the card moved; a holder checkpoints when warned and stops its run when preempted.
@@ -113,18 +113,18 @@ dev sentinel, with its checkpoints brought along (`pls run --help` for the whole
 card options):
 
 ```bash
-pls run --on lab-a100 --holder "<session>" \
+pls run --on lab-a100 --holder "<holder>" \
     --checkpoint REORIENT_CKPT=<entity>/<project>/<run_id>@5999 \
     --checkpoint TRAVERSE_CKPT=https://wandb.ai/<entity>/<project>/runs/<run_id> \
     --env CENSUS_N=512 -- path/to/census.py --script-flag value                       # any free card of a pool
-pls run --on box1:2 --holder "<session>" --checkpoint ./model_200.pt -- probe.py     # exported as CHECKPOINT
-pls run --on lease:<id> --holder "<session>" --wt my-feature -- probe.py               # your lease, a worktree set
-pls run --on box3:1 --wt legacy --holder "<session>" --detach \
+pls run --on box1:2 --holder "<holder>" --checkpoint ./model_200.pt -- probe.py     # exported as CHECKPOINT
+pls run --on lease:<id> --holder "<holder>" --wt my-feature -- probe.py               # your lease, a worktree set
+pls run --on box3:1 --wt legacy --holder "<holder>" --detach \
     -- train --task hhlm/T1-Kick-v0 --headless --video on                              # train a branch on an ssh box
-pls run --on local:0 --holder "<session>" -- probe.py                                  # this machine's card 0
-pls run --on c571-003:3 --holder "<session>" --wt my-feature --detach -- census.py     # a sentinel's free card
+pls run --on local:0 --holder "<holder>" -- probe.py                                  # this machine's card 0
+pls run --on c571-003:3 --holder "<holder>" --wt my-feature --detach -- census.py     # a sentinel's free card
                                                      # (c571-003:3557743:3 when the node runs several of your jobs)
-pls run --on any --holder "<session>" --cmd -- nvidia-smi                              # a command, not a script
+pls run --on any --holder "<holder>" --cmd -- nvidia-smi                              # a command, not a script
 ```
 
 - A script is `<name>` (hcrl_isaaclab/scripts/<name>.py), `<repo>/<path>` or `<repo>:<path>` inside a shipped repo,
