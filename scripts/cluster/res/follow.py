@@ -6,16 +6,21 @@ background is woken when the run finishes, stalls, dies, fails or goes unreadabl
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import IO, TYPE_CHECKING
 
 from sshslot import SSH
 
@@ -35,6 +40,13 @@ RECORDER = "hcrl_isaaclab:scripts/video_recorder.py"
 RECORDER_KIT = "--kit_args=--/renderer/multiGpu/enabled=false"
 RECORDER_START_S = 300  # the recorder's runner starts no Kit: its first W&B sweep comes within a minute or two
 RECORDER_FILE = "recorder"  # in a train run's stage: "pending" until a recorder is confirmed, then "<pool> <stage>"
+QUEUE_POLL_S = 300.0  # between a queued recorder's tries for a card
+FAULT_POLL_S = 3600.0  # the wait after a try that failed for more than a lack of cards: an SSH outage passes
+QUEUE_S = 7 * 86400.0
+MAX_FAULTS = 3  # failures other than a lack of cards before a queue drops a pool
+FULL = "every recorder card is taken"
+NO_POOL = "no pool that can record it sets recorder_root"
+NOTE_POLL_S = 60.0  # between a watch's looks for a recorder that gave up
 SWEPT = re.compile(r"\[recorder\] (Sweeping|No runs tagged|Skipping)")
 RECORDER_STARTED = re.compile(r"started detached on (\S+?):gpu(\d+) \(stage (\S+)\)")
 
@@ -113,49 +125,226 @@ def recorder_alive(stage: Stage, deadline_s: float = RECORDER_START_S, poll_s: f
         sleep(poll_s)
 
 
+def films_viser(run: str) -> bool:
+    """Whether the W&B run's task is set to record viser states (``RecordingCfg.format``); unreadable counts as RTX."""
+    import wandb
+
+    try:
+        env_cfg = wandb.Api().run(run).config.get("env_cfg") or {}
+        return (env_cfg.get("recording") or {}).get("format") == "viser"
+    except Exception as e:  # W&B down or the run gone: viser is never a guess
+        print(f"[res] cannot read {run}'s recording format ({e}); taking it as RTX", file=sys.stderr)
+        return False
+
+
 def arm_recorder(
-    run: str, holder: str, wt: str, pools: list, launch: Callable = subprocess.run, alive: Callable = recorder_alive
+    run: str,
+    holder: str,
+    wt: str,
+    pools: list,
+    launch: Callable = subprocess.run,
+    alive: Callable = recorder_alive,
+    faults: dict[str, int] | None = None,
 ) -> tuple[str, str]:
-    """Start an async recorder that follows ``run`` into W&B on a shared card of a render pool with ``recorder_root``.
+    """Start an async recorder that follows ``run`` into W&B on a shared card of a pool with ``recorder_root``.
+
+    Only a run whose task records viser may go to a pool without RTX, tried first; any other run needs a render pool.
+
+    Args:
+        run: The W&B run, ``entity/project/id``.
+        holder: Who holds the recorder's card.
+        wt: The worktree set the recorder runs ("" for the main checkouts).
+        pools: The pools to try.
+        launch: Runs evaluate.py (tests stub it).
+        alive: Waits for the recorder's first sweep (tests stub it).
+        faults: Failures per pool other than a lack of cards, counted up here; a pool at ``MAX_FAULTS`` is not tried.
 
     Returns:
-        ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did.
+        ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did: ``FULL`` when
+        every pool only lacked a card, ``NO_POOL`` when there was none to try.
     """
     from evaluate import Stage, make_target
+    from res import NO_FREE_CARD
 
     entity, project, run_id = run.split("/")
-    why = "no render pool with recorder_root could start one"
-    for pool in (p for p in pools if p.settings.get("recorder_root") and p.settings.get("render")):
-        cmd = [sys.executable, str(HERE / "evaluate.py"), "--any", "--pool", pool.name, "--share-mine", "--min-free-gb"]
+    faults = {} if faults is None else faults
+    viser = films_viser(run)
+    rooted = [p for p in pools if p.settings.get("recorder_root") and (viser or p.settings.get("render"))]
+    rooted = [p for p in rooted if faults.get(p.name, 0) < MAX_FAULTS]
+    why = FULL if rooted else NO_POOL
+    video = ["--video_format", "viser"] if viser else [RECORDER_KIT]
+    for pool in sorted(rooted, key=lambda p: bool(p.settings.get("render"))):  # viser leaves the RTX cards free
+        cmd = [
+            sys.executable,
+            str(HERE / "evaluate.py"),
+            "--any",
+            "--pool",
+            pool.name,
+            "--share-recorders",
+            "--min-free-gb",
+        ]
         cmd += [str(RECORDER_GB), "--root", pool.settings["recorder_root"], "--holder", holder, "--detach"]
         cmd += [*(["--wt", wt] if wt else []), RECORDER, "--", "--mode", "async", "--follow", "--only_run", run_id]
-        cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", RECORDER_KIT]
+        cmd += ["--wandb_project", f"{entity}/{project}", "--device", "{DEVICE}", *video]
         out = launch(cmd, capture_output=True, text=True)
-        sys.stderr.write(out.stderr or "")
-        found = RECORDER_STARTED.findall(out.stderr or "")
+        err = out.stderr or ""
+        sys.stderr.write(err)
+        found = RECORDER_STARTED.findall(err)
         if out.returncode != 0 or not found:
-            continue
-        host, gpu, stage_dir = found[-1]
-        stage = Stage(make_target(pool, host, int(gpu)))
-        stage.dir = stage_dir
-        verdict = alive(stage)
-        if verdict == "ok":
-            return pool.name, stage_dir
-        why = f"the one started on {host}:gpu{gpu} (stage {stage_dir}) died: {verdict}"
+            if NO_FREE_CARD in err:
+                continue
+            why = f"its launch on {pool.name} failed: {' | '.join(err.strip().splitlines()[-3:]) or 'no output'}"
+        else:
+            host, gpu, stage_dir = found[-1]
+            stage = Stage(make_target(pool, host, int(gpu)))
+            stage.dir = stage_dir
+            verdict = alive(stage)
+            if verdict == "ok":
+                return pool.name, stage_dir
+            why = f"the one started on {host}:gpu{gpu} (stage {stage_dir}) died: {verdict}"
+        faults[pool.name] = faults.get(pool.name, 0) + 1
         print(f"[res] RECORDER FAILED on {pool.name}: {why}", file=sys.stderr)
     return "", why
 
 
-def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list) -> bool:
-    """Arm ``stage``'s run a recorder and note it in the stage; say loudly when none starts."""
-    on, where = arm_recorder(run, holder, wt, pools)
-    if on:
-        _probe(stage, f"echo {shlex.quote(f'{on} {where}')} > {shlex.quote(stage.dir)}/{RECORDER_FILE}")
-        print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
-        return True
-    print(f"[res] NO RECORDER: {where}; its evals and videos stay unrecorded until one runs. `pls run --watch"
-          f" --holder {shlex.quote(holder)}` tries again", file=sys.stderr)  # fmt: skip
+@contextlib.contextmanager
+def recorder_turn(run: str) -> Iterator[IO | None]:
+    """The run's recorder queue log, locked: one process at a time arms ``run``; None while another one does."""
+    import leases as ls
+
+    d = ls.STORE.parent / "recorders"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / (run.replace("/", "_") + ".log"), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+            return
+        yield f
+
+
+def recorder_event(kind: str, run: str, holder: str, **row: object) -> None:
+    """Log a queued recorder's step (``recorder_queued``, ``recorder_started``, ``recorder_gave_up``)."""
+    import resume
+
+    resume.event(kind=kind, run=run, holder=holder, **row)
+
+
+def recorder_state(run: str) -> dict:
+    """The last recorder event of ``run`` ({} when its recorder never had to wait)."""
+    import resume
+
+    rows = resume.EVENTS.read_text().splitlines() if run and resume.EVENTS.is_file() else []
+    mine = (json.loads(x) for x in reversed(rows) if run in x and '"recorder_' in x)
+    return next((r for r in mine if r.get("run") == run), {})
+
+
+def recorder_note(run: str) -> str:
+    """What a watch says about a recorder that has not started: ``NO RECORDER ...``, or it still waits ("" otherwise)."""
+    last = recorder_state(run)
+    if last.get("kind") == "recorder_queued":
+        with recorder_turn(run) as free:
+            if free is None:
+                return f"{run}'s recorder still waits for a card"
+            last = recorder_state(run)  # a queue logs its outcome before its lock goes
+    if last.get("kind") not in ("recorder_queued", "recorder_gave_up"):
+        return ""
+    gone = "its queue process is gone (killed, or a reboot)"
+    why = last.get("why") if last["kind"] == "recorder_gave_up" else gone
+    return f"NO RECORDER for {run}, so its evals and videos are missing: {why}"
+
+
+def _arm_once(
+    stage: Stage, run: str, holder: str, wt: str, pools: list, faults: dict[str, int] | None = None
+) -> tuple[bool, str]:
+    """Try every recorder pool once and note a recorder that started in the run's stage; (armed, where or why not)."""
+    on, where = arm_recorder(run, holder, wt, pools, faults=faults)
+    if not on:
+        return False, where
+    _probe(stage, f"echo {shlex.quote(f'{on} {where}')} > {shlex.quote(stage.dir)}/{RECORDER_FILE}")
+    print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
+    if recorder_state(run):
+        recorder_event("recorder_started", run, holder, pool=on, stage=where)
+    return True, where
+
+
+def _pin_for_queue(stage: Stage, run: str) -> tuple[str, list]:
+    """A worktree set at the run's recorded commits for its queue alone (the launch's set may move or go); exits if none."""
+    import evaluate
+    import move
+
+    tag = f"recorder-{run.split('/')[-1]}"
+    stale = Path(evaluate.local_workspace(), "resources").glob(f"*/worktrees/{tag}")
+    move.unpin([(str(p.parents[1]), str(p)) for p in stale])  # a killed queue's: this process holds the run's turn
+    wt, made = move.pin_code(stage, tag)
+    if not wt:
+        sys.exit("a --tree run's code has no worktree set to wait with")
+    return wt, made
+
+
+def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Callable = subprocess.Popen) -> bool:
+    """Arm ``stage``'s run a recorder, or queue one for the next recorder card that frees; True when one started."""
+    with recorder_turn(run) as log:
+        if log is None:
+            print(f"[res] {run}'s recorder is already queued for a card", file=sys.stderr)
+            return False
+        armed, why = _arm_once(stage, run, holder, wt, pools)
+        if armed:
+            return True
+        made: list = []
+        try:
+            if why == NO_POOL:
+                sys.exit("there is no pool to queue for")
+            pinned, made = _pin_for_queue(stage, run)
+            job = {"kind": stage.t.kind, "ssh": stage.t.ssh, "ssh_opts": list(stage.t.ssh_opts), "dir": stage.dir}
+            job |= {"run": run, "holder": holder, "wt": pinned, "made": made}
+            recorder_event("recorder_queued", run, holder, why=why, log=log.name)
+            # its own session, so it outlives this launch and the training run; its output file carries the lock over
+            spawn([sys.executable, str(HERE / "follow.py"), json.dumps(job)], stdin=subprocess.DEVNULL, stdout=log,
+                  stderr=log, start_new_session=True)  # fmt: skip
+        except (SystemExit, OSError) as e:
+            import move
+
+            move.unpin(made)
+            recorder_event("recorder_gave_up", run, holder, why=f"{why}, and none is queued: {e}")
+            print(f"[res] NO RECORDER: {why}, and none is queued: {e}. Its evals and videos stay unrecorded until one"
+                  f" runs; `pls run --watch --holder {shlex.quote(holder)}` tries again", file=sys.stderr)  # fmt: skip
+            return False
+        print(f"[res] RECORDER QUEUED: {why}. It starts once a recorder card frees, also after training ends, and"
+              f" scores the checkpoints it missed (log {log.name})", file=sys.stderr)  # fmt: skip
     return False
+
+
+def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> int:
+    """Try the recorder pools until a recorder for ``job``'s run starts, then drop the code set pinned for it.
+
+    `arm_for` runs this in its own process, which holds the run's turn through its output file.
+
+    Returns:
+        0 once one started, 1 when every pool failed ``MAX_FAULTS`` times or ``QUEUE_S`` passed.
+    """
+    import move
+    from inventory import load_pools
+
+    t = SimpleNamespace(kind=job["kind"], ssh=job["ssh"], ssh_opts=job["ssh_opts"])
+    stage = SimpleNamespace(t=t, dir=job["dir"])
+    end, last = clock() + QUEUE_S, FULL
+    faults: dict[str, int] = {}
+    try:
+        while True:
+            before = sum(faults.values())
+            armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
+            if armed:
+                return 0
+            # a pool dropped for its faults leaves NO_POOL: its last fault is the reason, unless none failed
+            last = last if why == FULL or (why == NO_POOL and last != FULL) else why
+            if why == NO_POOL or clock() >= end:
+                recorder_event("recorder_gave_up", job["run"], job["holder"], why=" | ".join(last.splitlines()))
+                print(f"[res] NO RECORDER for {job['run']}: {last}; gave up", file=sys.stderr, flush=True)
+                return 1
+            sleep(FAULT_POLL_S if sum(faults.values()) > before else QUEUE_POLL_S)
+    finally:
+        move.unpin(job["made"])
 
 
 def wants_recorder(stage: Stage) -> bool:
@@ -199,7 +388,22 @@ def _watch_once(stage: Stage, run: str, target: int, label: str, launch: Callabl
     if path := _control_path(stage.t.ssh_opts if stage.t.kind == "slurm" else []):
         env["WATCH_RUN_CONTROL_PATH"] = path
     cmd = ["bash", str(WATCH), *(["--wandb", run] if run else []), *status, label, log, str(target)]
-    return launch(cmd, env=env).returncode
+    ended = threading.Event()
+
+    def say_gave_up() -> None:  # at once, not only when training ends
+        while not ended.wait(NOTE_POLL_S):
+            if (note := recorder_note(run)).startswith("NO RECORDER"):
+                print(f"[res] {label}: {note}", file=sys.stderr, flush=True)
+                return
+
+    threading.Thread(target=say_gave_up, daemon=True).start()
+    try:
+        rc = launch(cmd, env=env).returncode
+    finally:
+        ended.set()
+    if note := recorder_note(run):
+        print(f"[res] {label}: the watch ended ({'finished' if rc == 0 else f'exit {rc}'}); {note}", file=sys.stderr)
+    return rc
 
 
 def _run_name(script_args: list[str], fallback: str) -> str:
@@ -302,3 +506,8 @@ def after_launch(stage: Stage, args: argparse.Namespace, script_args: list[str],
             print("[res] NO RECORDER: the run logs to no W&B run, so none can follow it", file=sys.stderr)
     print("[res] watching it to its end (stopping this watch leaves the run running)", file=sys.stderr)
     return watch(stage, run, target, _run_name(script_args, os.path.basename(stage.dir)), holder=args.holder)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # a stopped queue still removes its pinned code
+    sys.exit(queue_recorder(json.loads(sys.argv[1])))

@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -93,7 +94,6 @@ class ResumeCheckTest(unittest.TestCase):
 class PinTest(unittest.TestCase):
     def test_pin_checks_out_the_recorded_commit_not_the_current_head(self) -> None:
         import subprocess
-        import tempfile
 
         root = Path(tempfile.mkdtemp())
         repo = root / "resources" / "ssti_tasks"
@@ -244,7 +244,11 @@ class MoveTest(unittest.TestCase):
         self.lease = SimpleNamespace(id="old", stages=["/s/a1"], stage="/s/a1", cpus=0)
         self.warmup = 0
         self.files = {"pls_argv.json": json.dumps(LAUNCH), "log": LOG}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         patches = [
+            mock.patch.object(move.ls, "STORE", Path(tmp.name) / "leases.json"),
+            mock.patch("resume.EVENTS", Path(tmp.name) / "events.jsonl"),
             mock.patch.object(move.ev, "_lease_card", lambda i, h, p: ("pool", "host", 0, "", "uuid")),
             mock.patch.object(move.ev, "make_target", lambda *a: SimpleNamespace(kind="ssh")),
             mock.patch.object(move.ev, "Stage", lambda t: SimpleNamespace(t=t, dir="")),
@@ -282,7 +286,7 @@ class MoveTest(unittest.TestCase):
             move.follow, "watch", lambda st, run, tot, lbl, **kw: self.watched.append((run, tot)) or self.verdict
         )
         arm = mock.patch.object(
-            move.follow, "arm_recorder", lambda run, h, wt, pools: self.armed.append(run) or ("a40", "/rec")
+            move.follow, "arm_recorder", lambda run, h, wt, pools, **k: self.armed.append(run) or ("a40", "/rec")
         )
         note = mock.patch.object(move.follow, "_probe", lambda st, cmd: "")
         for p in (stop, go, watch, arm, note):
@@ -387,8 +391,6 @@ class MoveTest(unittest.TestCase):
 
 class DropEndedTest(unittest.TestCase):
     def test_a_lease_that_ran_an_earlier_run_keeps_only_its_live_one(self) -> None:
-        import tempfile
-
         t = move.ev.Target("horizon", "slurm", "c1", 2, "u@login", "/w", "/s", job="5", uuid="g")
         ended = {"/s/res-eval/teacher"}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(move.ls, "STORE", Path(tmp) / "leases.json"):

@@ -40,6 +40,9 @@ class Unprobed(SystemExit):
     """A named card is missing from a probe that failed or listed only part of a pool: absence proves nothing."""
 
 
+NO_FREE_CARD = "free card(s) match; nothing claimed"  # ends an --any refusal that a freed card would lift
+
+
 class Busy(SystemExit):
     """A claim refused only because the cards it wants are taken right now, which --wait retries."""
 
@@ -398,8 +401,10 @@ def _choose(
     when nothing runs there. ``rank`` orders --any candidates before the packing (lower first).
     """
     adopt = getattr(args, "adopt", False)
-    share = getattr(args, "share", False) or getattr(args, "share_mine", False)
-    mine = set(getattr(args, "share_logins", ())) if getattr(args, "share_mine", False) else None
+    recorders = getattr(args, "share_recorders", False)
+    share = getattr(args, "share", False) or getattr(args, "share_mine", False) or recorders
+    mine = set(getattr(args, "share_logins", ())) if getattr(args, "share_mine", False) or recorders else None
+    recorder_cards = getattr(args, "recorder_cards", frozenset())
     if args.any and adopt:
         sys.exit("[res] --adopt takes over named cards; name them (host:gpu ...)")
     if share and adopt:
@@ -412,7 +417,10 @@ def _choose(
         if not (share and not c.unusable and c.state in ("busy", "held") and c.mem_total - c.mem_used >= need):
             return False
         # --share-mine: only beside this user's own processes, never slowing another user's job
-        return mine is None or (bool(c.procs) and all(p.user in mine for p in c.procs))
+        if mine is not None and not (c.procs and all(p.user in mine for p in c.procs)):
+            return False
+        # --share-recorders: only beside recorders, never a training run, even the holder's own
+        return not recorders or ls.card_key(c) in recorder_cards
 
     if args.any:
         explicit_ray = {
@@ -425,7 +433,11 @@ def _choose(
             or (ls.card_key(c) in own and c.state == "free")
             or (
                 (c.state == "free" or shareable(c))
-                and (ls.card_key(c) not in taken or (share and taken[ls.card_key(c)].open))
+                and (
+                    ls.card_key(c) not in taken
+                    or (share and taken[ls.card_key(c)].open)
+                    or (recorders and ls.card_key(c) in recorder_cards)
+                )
                 and c.mem_total - c.mem_used >= need
                 and (r.kind != "ray" or r.pool in explicit_ray)  # Ray schedules onto its own free cards
             )
@@ -461,7 +473,7 @@ def _choose(
                     return cards[: args.count]
             raise Busy(f"[res] no node has {args.count} free cards that match; nothing claimed")
         if len(free) < args.count:
-            raise Busy(f"[res] only {len(free)} free card(s) match; nothing claimed")
+            raise Busy(f"[res] only {len(free)} {NO_FREE_CARD}")
         return free[: args.count]
     chosen = []
     for spec in dict.fromkeys(args.cards):
@@ -473,6 +485,9 @@ def _choose(
             raise Busy(
                 f"[res] {spec} has {free_gb:.1f} GB free, under --min-free-gb {args.min_free_gb:g}; nothing claimed"
             )
+        if mine_already and share and taken[key].recorder != getattr(args, "recorder", False):
+            # a recorder and a training run never share a card, even under one holder
+            raise Busy(f"[res] {spec} runs your {'recorder' if taken[key].recorder else 'training'}; nothing claimed")
         if key in yielding or (mine_already and share):  # sharing joins the caller's lease, even one just taken
             if key not in {ls.card_key(c) for c, _ in chosen}:
                 chosen.append((card, rep))
@@ -605,6 +620,8 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
             )
             own -= yielding
             args.reused = set()
+            # cards every live lease of which runs a recorder: the only ones --share-recorders joins
+            args.recorder_cards = frozenset(k for k in by_key if all(x.recorder for x in leases if x.key == k))
 
             def rank(c: Card, r: Report) -> int:  # a priority holder takes its reserved cards first, others last
                 res_ = ls.covering(reservations, ls.card_key(c), r.pool)
@@ -642,10 +659,12 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                         lease.expires = now + args.for_ if args.for_ else 0.0
                     else:
                         # beside another session's lease the card's current processes are its, even on a free-reading card
-                        shared = (getattr(args, "share", False) or getattr(args, "share_mine", False)) and (
+                        sharing = getattr(args, "share", False) or getattr(args, "share_mine", False)
+                        shared = (sharing or getattr(args, "share_recorders", False)) and (
                             c.state != "free" or key in by_key
                         )
                         lease = ls.new_lease(c, r, args.holder, args.note, args.for_, run=run, shared=shared)
+                        lease.recorder = getattr(args, "recorder", False)
                         if stage := getattr(args, "stage", ""):
                             stage = stage_dir(stage, c, pools)
                             lease.stage, lease.stages = stage, [stage]
