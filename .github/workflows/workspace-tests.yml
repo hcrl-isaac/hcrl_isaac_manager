@@ -76,6 +76,7 @@ jobs:
 
       - name: Build the ilab venv
         working-directory: manager
+        shell: bash  # pipefail, so a failed install() fails the step through tee
         run: |
           uv venv --relocatable --python 3.12 ilab
           uv pip install --python ilab/bin/python -e .
