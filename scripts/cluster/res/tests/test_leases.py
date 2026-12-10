@@ -750,6 +750,21 @@ class CommandTest(CommandBase):
         joined = [x for x in self.leases() if x.holder == "b"]
         self.assertEqual([(x.card, x.recorder, x.shared) for x in joined], [("mckennie:2", True, True)])
 
+    def test_a_training_run_never_joins_a_recorder_card(self) -> None:
+        """--share and --share-mine pass a recorder's lease by: only --share-recorders joins it."""
+        import getpass
+
+        from probe import Proc
+
+        self.cards = [card(index=2)]
+        self.claim("mckennie:2", recorder=True)
+        filming = card(index=2, state="busy")
+        filming.procs = [Proc(pid=12, mem_mib=20000, user=getpass.getuser(), cmd="video_recorder.py")]
+        self.cards = [filming]
+        for mode in ("share", "share_mine"):
+            with self.subTest(mode), self.assertRaises(SystemExit):
+                self.claim(any=True, min_free_gb=10, holder="b", **{mode: True})
+
     def test_share_never_takes_a_card_no_run_can_start_on(self) -> None:
         """A card CUDA hides (or numbers apart) is held; --share must not read it as a busy card with room."""
         bad = card(index=2, state="held")

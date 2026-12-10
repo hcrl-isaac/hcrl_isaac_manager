@@ -435,7 +435,8 @@ def _choose(
                 (c.state == "free" or shareable(c))
                 and (
                     ls.card_key(c) not in taken
-                    or (share and (taken[ls.card_key(c)].open or ls.card_key(c) in recorder_cards))
+                    or (share and taken[ls.card_key(c)].open)
+                    or (recorders and ls.card_key(c) in recorder_cards)
                 )
                 and c.mem_total - c.mem_used >= need
                 and (r.kind != "ray" or r.pool in explicit_ray)  # Ray schedules onto its own free cards

@@ -336,7 +336,8 @@ def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = ti
             armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
             if armed:
                 return 0
-            last = last if why in (FULL, NO_POOL) else why
+            # a pool dropped for its faults leaves NO_POOL: its last fault is the reason, unless none failed
+            last = last if why == FULL or (why == NO_POOL and last != FULL) else why
             if why == NO_POOL or clock() >= end:
                 recorder_event("recorder_gave_up", job["run"], job["holder"], why=" | ".join(last.splitlines()))
                 print(f"[res] NO RECORDER for {job['run']}: {last}; gave up", file=sys.stderr, flush=True)
