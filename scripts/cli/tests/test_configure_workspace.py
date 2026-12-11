@@ -135,6 +135,17 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(hhlm["projects"], ["fb_explore", OWN])
         self.assertEqual(hhlm["refs"], {"fb_explore_tasks": "feat/x"})
 
+    def test_two_old_names_merge_and_a_pin_under_the_new_name_wins(self) -> None:
+        with (
+            mock.patch.object(cw, "OUT", mock.Mock()),
+            mock.patch.object(cw.yaml, "safe_dump", lambda *_a, **_k: "", create=True),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            refs = {"hhlm_tasks": "feat/old", "fb_explore_tasks": "feat/new"}
+            migrated = cw._migrate_renamed({"projects": ["umrl", "hhlm"], "refs": refs})
+        self.assertEqual(migrated["projects"], ["fb_explore"])
+        self.assertEqual(migrated["refs"], {"fb_explore_tasks": "feat/new"})
+
 
 if __name__ == "__main__":
     unittest.main()

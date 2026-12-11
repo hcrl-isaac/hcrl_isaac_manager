@@ -23,7 +23,7 @@ import evaluate as ev
 import follow
 import leases as ls
 import physics_guard
-from inventory import Pool
+from inventory import MANAGER_DIR, Pool
 
 TRAIN = "scripts/train.py"
 RESUME_FLAGS = ("--load_run", "--checkpoint", "--max_iterations", "--resume")
@@ -162,7 +162,8 @@ def pin_code(stage: ev.Stage, tag: str) -> tuple[str, list[tuple[str, str]]]:
     workspace = ev.local_workspace()
     code = ev.local_code(workspace, refs.get("wt") or "")
     made: list[tuple[str, str]] = []
-    for repo, ran in refs.get("repos", {}).items():
+    for recorded, ran in refs.get("repos", {}).items():
+        repo = _current_repo(recorded)
         if repo not in code and not repo.endswith("_robots"):  # data repos are the cluster's shared copy
             continue
         main = str(Path(workspace, "resources", repo))
@@ -177,6 +178,16 @@ def pin_code(stage: ev.Stage, tag: str) -> tuple[str, list[tuple[str, str]]]:
             sys.exit(f"[move] cannot check out {repo} at {str(ran.get('commit'))[:8]}: {out.stderr.strip()}")
         made.append((main, path))
     return tag, made
+
+
+def _current_repo(name: str) -> str:
+    """The current name of a recorded ``<project>_tasks`` repo; a renamed repo keeps its history, so old commits check out."""
+    if str(MANAGER_DIR / "scripts") not in sys.path:
+        sys.path.insert(0, str(MANAGER_DIR / "scripts"))
+    from resolve_workspace import RENAMED_PROJECTS
+
+    old = name.removesuffix("_tasks")
+    return f"{RENAMED_PROJECTS[old]}_tasks" if name.endswith("_tasks") and old in RENAMED_PROJECTS else name
 
 
 def wandb_checkpoints(url: str) -> dict[int, int]:
