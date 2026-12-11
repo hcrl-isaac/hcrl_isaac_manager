@@ -11,6 +11,7 @@ import argparse
 import base64
 import datetime as dt
 import difflib
+import fcntl
 import http.server
 import json
 import os
@@ -35,7 +36,9 @@ BOARD_URL = "https://mail.google.com"
 CRED_FILE = Path.home() / ".config" / "pls-announce" / "gmail.json"
 CRED_ENV = ("PLS_ANNOUNCE_GMAIL_CLIENT_ID", "PLS_ANNOUNCE_GMAIL_CLIENT_SECRET", "PLS_ANNOUNCE_GMAIL_REFRESH_TOKEN")
 CACHE = Path(os.environ.get("PLS_ANNOUNCE_CACHE", Path.home() / ".cache" / "pls-announce"))
-HEADER = "X-Pls-Announce"
+HEADER = "X-Pls-Announce"  # the record, base64 in numbered headers short enough never to be folded
+HEADER_CHUNK = 60
+FETCH_CAP = 25  # uncached mails read per refresh, so a cold cache fills over a few calls within the hook timeout
 SUBJECT_TAG = "[pls]"
 REFRESH_S = 60  # a thread's hook reaches Gmail at most once a minute
 HTTP_TIMEOUT_S = 8
@@ -47,6 +50,7 @@ PROJECT_ID = re.compile(r"\bchan_[A-Za-z0-9]{10,}\b")
 # a wake's own tag carries the project's current name; the session-context line is fixed at thread start
 WAKE_TAG = re.compile(r'<project id="(chan_[A-Za-z0-9]+)"(?: name="([^"]*)")?')
 CONTEXT_LINE = re.compile(r'Project: "([^"]*)" \(id: `?(chan_[A-Za-z0-9]+)`?\)')
+ENV_LINE = re.compile(r"\bPLS_PROJECT=(chan_[A-Za-z0-9]+)")  # a Remote Control session's instructions name it this way
 DURATION = re.compile(r"^(\d+)([mhd])$")
 UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 UTC = dt.timezone(dt.timedelta(0))  # not dt.UTC: the hook runs on hcrl2's system Python 3.10
@@ -85,7 +89,15 @@ def norm(name: str) -> str:
 
 
 def resolve(target: str, projects: dict[str, dict]) -> str:
-    """A `--to` value (a project name as the app shows it, a project id, or `all`) -> a project id or `all`."""
+    """A `--to` value -> a project id or `all`.
+
+    Args:
+        target: A project name as the app shows it (case and spaces ignored), a project id, or `all`.
+        projects: Known projects, id -> {"name": ...}.
+
+    Returns:
+        The project id, or `all`; raises AnnounceError naming the nearest name when nothing matches.
+    """
     if target.lower() == ALL:
         return ALL
     if PROJECT_ID.fullmatch(target):
@@ -187,16 +199,48 @@ def gmail(path: str, method: str = "GET", body: dict | None = None, **params: An
     return _http(f"{GMAIL}/{path}{query}", method, body=body, token=access_token())
 
 
+def compose(record: dict, subject: str, text: str, address: str) -> EmailMessage:
+    """The mail for `record`: a readable subject and body, the record itself in numbered headers."""
+    msg = EmailMessage()
+    msg["From"] = msg["To"] = address
+    msg["Subject"] = f"{SUBJECT_TAG} {subject}"
+    raw = base64.urlsafe_b64encode(json.dumps(record).encode()).decode()
+    for i in range(0, len(raw), HEADER_CHUNK):
+        msg[f"{HEADER}-{i // HEADER_CHUNK:03d}"] = raw[i : i + HEADER_CHUNK]
+    msg.set_content(text)
+    return msg
+
+
+def parse_record(headers: dict[str, str]) -> dict | None:
+    """The record from a mail's headers (names lowercased), or None for a mail that isn't ours."""
+    prefix = HEADER.lower() + "-"
+    parts = sorted((k, v) for k, v in headers.items() if k.startswith(prefix))
+    if not parts:
+        return None
+    raw = "".join(v.strip() for _, v in parts)
+    try:
+        rec = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    except ValueError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
 def post(record: dict, subject: str, text: str, thread: str | None = None, inbox: bool = True) -> str:
-    """Email `record` (in a header) to the board inbox; `inbox=False` files it away at once (acks, names)."""
+    """Email `record` to the board inbox.
+
+    Args:
+        record: The item, ack or project record.
+        subject: The subject after the `[pls]` tag; the board's log line.
+        text: The readable body.
+        thread: Gmail thread to reply in (an ack goes in its item's thread).
+        inbox: False files the mail away at once (acks, names), so the inbox holds live items.
+
+    Returns:
+        The Gmail message id.
+    """
     me = _read_json(CACHE / "address.json", None) or gmail("profile")["emailAddress"]
     _write_json(CACHE / "address.json", me)
-    msg = EmailMessage()
-    msg["From"] = msg["To"] = me
-    msg["Subject"] = f"{SUBJECT_TAG} {subject}"
-    msg[HEADER] = base64.urlsafe_b64encode(json.dumps(record).encode()).decode()
-    msg.set_content(text)
-    body = {"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}
+    body = {"raw": base64.urlsafe_b64encode(compose(record, subject, text, me).as_bytes()).decode()}
     if thread:
         body["threadId"] = thread
     sent = gmail("messages/send", "POST", body)
@@ -222,15 +266,11 @@ def _list_ids(q: str, limit: int = 500) -> list[str]:
 
 
 def _record(mid: str) -> dict | None:
-    m = gmail(f"messages/{mid}", format="metadata", metadataHeaders=[HEADER, "Subject"])
+    m = gmail(f"messages/{mid}", format="metadata")
     headers = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
-    raw = headers.get(HEADER.lower())
-    if not raw:
+    rec = parse_record(headers)
+    if rec is None:
         return None  # a stray mail, not ours
-    try:
-        rec = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
-    except ValueError:
-        return None
     rec.update(_mid=mid, _thread=m.get("threadId"), _subject=headers.get("subject", ""))
     return rec
 
@@ -239,7 +279,14 @@ def _record(mid: str) -> dict | None:
 
 
 def load_board(max_age: float = REFRESH_S) -> dict:
-    """Items, acks and project names, read from Gmail again only when the cache is older than `max_age` seconds."""
+    """Items, acks and project names, from the per-machine cache or Gmail.
+
+    Args:
+        max_age: Seconds a cached board stays good; 0 reads Gmail now.
+
+    Returns:
+        {"records", "items", "acks", "projects", "fetched"}; at most FETCH_CAP new mails are read per call.
+    """
     path = CACHE / "board.json"
     board = _read_json(path, {"fetched": 0, "records": {}, "items": {}, "acks": [], "projects": {}})
     if time.time() - board["fetched"] < max_age:
@@ -248,8 +295,13 @@ def load_board(max_age: float = REFRESH_S) -> dict:
     _write_json(path, board)
     q = f'subject:"{SUBJECT_TAG}"'
     ids = set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d")) | set(_list_ids(f'{q} subject:"project"', 200))
-    records = {mid: board["records"][mid] if mid in board["records"] else _record(mid) for mid in ids}
-    board["records"] = records  # mail never changes, so each message is fetched once
+    records = {mid: board["records"][mid] for mid in ids if mid in board["records"]}
+    for n, mid in enumerate(sorted(ids - set(records), reverse=True)):  # mail never changes: each is fetched once
+        if n >= FETCH_CAP:
+            board["fetched"] = 0  # the rest come on the next call
+            break
+        records[mid] = _record(mid)
+    board["records"] = records
     board.update(build(records.values()))
     _write_json(path, board)
     return board
@@ -277,7 +329,15 @@ def live(item: dict, at: dt.datetime | None = None) -> bool:
 
 
 def for_project(board: dict, pid: str | None) -> list[dict]:
-    """Live items addressed to `pid` (or to everyone), oldest first, never the project's own."""
+    """Live items addressed to a project or to everyone, oldest first, never the project's own.
+
+    Args:
+        board: As load_board returns it.
+        pid: The project id, or None for a caller whose project is unknown (it gets only `all` items).
+
+    Returns:
+        The items.
+    """
     out = [
         it
         for it in board["items"].values()
@@ -287,7 +347,16 @@ def for_project(board: dict, pid: str | None) -> list[dict]:
 
 
 def blocking(board: dict, pid: str | None, verb: str) -> dict | None:
-    """The live, unacked item that blocks `pls <verb>` for this project, if any."""
+    """The live, unacked item that blocks `pls <verb>` for a project.
+
+    Args:
+        board: As load_board returns it.
+        pid: The caller's project id.
+        verb: The pls verb about to run.
+
+    Returns:
+        The blocking item, or None.
+    """
     if verb == "announce":
         return None  # announce and its ack are never blocked, so a project can always ack its way out
     for it in for_project(board, pid):
@@ -305,7 +374,11 @@ def session_file(sid: str) -> Path:
 
 
 def identity() -> tuple[str | None, str | None]:
-    """(project id, project name) of the caller: PLS_PROJECT, else what the hook learned for this Claude session."""
+    """The caller's project.
+
+    Returns:
+        (project id, name) from PLS_PROJECT, else from what the hook learned for this Claude session; Nones if neither.
+    """
     env = os.environ.get("PLS_PROJECT", "").strip()
     if env:
         if PROJECT_ID.fullmatch(env):
@@ -323,6 +396,8 @@ def learn_identity(prompt: str) -> tuple[str | None, str | None]:
         return m.group(1), m.group(2)
     if m := CONTEXT_LINE.search(prompt):
         return m.group(2), None  # a thread-start name may be stale, so it only names a project not yet registered
+    if m := ENV_LINE.search(prompt):
+        return m.group(1), None
     return None, None
 
 
@@ -332,10 +407,11 @@ def context_name(prompt: str) -> str | None:
 
 
 def _safe_board(max_age: float = REFRESH_S) -> dict | None:
+    """The board, or None when it can't be read: delivery and the verb gate never fail what they ride on."""
     try:
         return load_board(max_age)
-    except AnnounceError as e:
-        _log(str(e))
+    except Exception as e:
+        _log(f"{type(e).__name__}: {e}")
         return None
 
 
@@ -374,6 +450,13 @@ def hook(event: dict) -> dict | None:
     if name not in ("UserPromptSubmit", "PostToolUse"):
         return None
     sfile = session_file(event.get("session_id") or "unknown")
+    sfile.parent.mkdir(parents=True, exist_ok=True)
+    with open(sfile.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # parallel tool calls run hooks at once: one delivery each
+        return _hook(name, sfile, event)
+
+
+def _hook(name: str, sfile: Path, event: dict) -> dict | None:
     state = _read_json(sfile, {"project": None, "name": None, "seen": []})
     if name == "UserPromptSubmit":
         prompt = event.get("prompt", "")
@@ -407,8 +490,11 @@ def _register(pid: str, current: str | None, start_name: str | None) -> None:
         return
     what = f"rename {known} -> {name}" if known else f"register {name}"
     try:
-        post({"kind": "project", "id": pid, "name": name, "created": stamp(now())}, f"project {what}", pid, inbox=False)
-        load_board(max_age=0)
+        rec = {"kind": "project", "id": pid, "name": name, "created": stamp(now())}
+        rec["_mid"] = post(rec, f"project {what}", pid, inbox=False)
+        board["records"][rec["_mid"]] = rec  # so other threads here don't post it again before search catches up
+        board["projects"][pid] = {"name": name, "updated": rec["created"]}
+        _write_json(CACHE / "board.json", board)
     except AnnounceError as e:
         _log(str(e))
 
@@ -445,8 +531,10 @@ def send(args: argparse.Namespace) -> None:
             "[announce] can't tell which project this is: run it from a project thread, or set PLS_PROJECT or --from"
         )
     to = sorted({resolve(t, board["projects"]) for t in args.to})
+    if not args.text.strip():
+        raise AnnounceError("[announce] the text is empty")
     expires = parse_duration(args.expires)
-    if expires > MAX_EXPIRES:
+    if not dt.timedelta(0) < expires <= MAX_EXPIRES:
         raise AnnounceError(f"[announce] --expires is at most {MAX_EXPIRES.days}d")
     urgent = args.urgent or bool(args.block)
     if urgent and len((args.why or "").strip()) < MIN_WHY:
@@ -463,11 +551,12 @@ def send(args: argparse.Namespace) -> None:
                 f"[announce] --block needs --block-for (at most {_fmt(MAX_BLOCK)}), so it can't deadlock"
             )
         span = parse_duration(args.block_for)
-        if span > MAX_BLOCK:
+        if not dt.timedelta(0) < span <= MAX_BLOCK:
             raise AnnounceError(f"[announce] --block-for is at most {_fmt(MAX_BLOCK)}")
         block = sorted({v.strip() for v in args.block.split(",") if v.strip()})
-        if "announce" in block or not all(re.fullmatch(r"[a-z][a-z0-9-]*", v) for v in block):
-            raise AnnounceError("[announce] --block takes pls verbs (e.g. run,stage), never announce")
+        verbs = pls_verbs()
+        if "announce" in block or not block or (verbs and not set(block) <= verbs):
+            raise AnnounceError(f"[announce] --block takes pls verbs (e.g. run,stage), never announce: {sorted(verbs)}")
         block_until = stamp(now() + span)
     elif args.block_for:
         raise AnnounceError("[announce] --block-for goes with --block")
@@ -553,7 +642,9 @@ def install_hook(args: argparse.Namespace) -> None:
     q = shlex.quote(str(src))
     cmd = f"[ ! -d {q} ] || PYTHONPATH={q} python3 -m hcrl_cli.announce hook"  # a missing checkout stays silent
     path = Path(args.settings).expanduser()
-    settings = _read_json(path, {}) if path.exists() else {}
+    settings = _read_json(path, None) if path.exists() else {}
+    if not isinstance(settings, dict):
+        raise AnnounceError(f"[announce] {path} doesn't parse as JSON; fix it first (nothing was written)")
     hooks = settings.setdefault("hooks", {})
     for event in ("UserPromptSubmit", "PostToolUse"):
         groups = [
@@ -561,7 +652,7 @@ def install_hook(args: argparse.Namespace) -> None:
             for g in hooks.get(event, [])
             if not any("hcrl_cli.announce hook" in h.get("command", "") for h in g.get("hooks", []))
         ]
-        groups.append({"hooks": [{"type": "command", "command": cmd, "timeout": 20}]})
+        groups.append({"hooks": [{"type": "command", "command": cmd, "timeout": 30}]})
         hooks[event] = groups
     _write_json(path, settings)
     print(f"[announce] delivery hook installed in {path}")
@@ -621,10 +712,17 @@ def auth(args: argparse.Namespace) -> None:
 
 
 def check_verb(verb: str) -> str | None:
-    """The refusal for `pls <verb>` while an announcement blocks it for this project, else None."""
+    """The refusal for `pls <verb>` while an announcement blocks it for the caller's project.
+
+    Args:
+        verb: The pls verb about to run.
+
+    Returns:
+        The refusal text, or None (also whenever the board can't be read).
+    """
     try:
         pid, _ = identity()
-    except AnnounceError:
+    except Exception:
         return None
     board = _safe_board() if pid else None
     it = blocking(board, pid, verb) if board else None
@@ -633,6 +731,15 @@ def check_verb(verb: str) -> str | None:
     return f"[pls] pls {verb} is blocked by an announcement until {it['block_until']}:\n\n" + render(
         it, board["projects"]
     )
+
+
+def pls_verbs() -> set[str]:
+    """pls's verbs, or an empty set where the full CLI doesn't import (a bare cloud checkout)."""
+    try:
+        from hcrl_cli.cli import VERBS
+    except Exception:
+        return set()
+    return set(VERBS) - {"announce"}
 
 
 def _fmt(t: dt.timedelta) -> str:

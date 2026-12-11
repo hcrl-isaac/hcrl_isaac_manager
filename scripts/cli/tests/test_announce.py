@@ -5,6 +5,8 @@ Gmail is stubbed: the board is an in-memory dict and mail is recorded, never sen
 
 import argparse
 import datetime as dt
+import email
+import email.policy
 import json
 import os
 import sys
@@ -108,6 +110,7 @@ class TestAddressing(Base):
         start = 'Project: "infra" (id: `chan_01AqrMYtZ3XoMjTepeJxtMyy`)'
         self.assertEqual(an.learn_identity(start), (INFRA, None))
         self.assertEqual(an.context_name(start), "infra")
+        self.assertEqual(an.learn_identity("export PLS_PROJECT=chan_01AqrMYtZ3XoMjTepeJxtMyy; pls run"), (INFRA, None))
         self.assertEqual(an.learn_identity("no project here"), (None, None))
 
 
@@ -149,6 +152,16 @@ class TestSend(Base):
         self.as_project(INFRA)
         with self.assertRaisesRegex(an.AnnounceError, "at most 14d"):
             self.send("--to", "all", "--expires", "15d", "x")
+
+    def test_empty_text_and_bad_verbs_are_refused(self) -> None:
+        self.as_project(INFRA)
+        with self.assertRaisesRegex(an.AnnounceError, "text is empty"):
+            self.send("--to", "all", "  ")
+        why = ["--why", "bundles move at 14:00, runs reading them fail"]
+        with self.assertRaisesRegex(an.AnnounceError, "takes pls verbs"):
+            self.send("--to", "all", "--block", "runs", "--block-for", "1h", *why, "x")
+        with self.assertRaisesRegex(an.AnnounceError, "at most 1h"):
+            self.send("--to", "all", "--block", "run", "--block-for", "0m", *why, "x")
 
     def test_unknown_sender_is_refused(self) -> None:
         with self.assertRaisesRegex(an.AnnounceError, "can't tell which project"):
@@ -206,8 +219,10 @@ class TestHook(Base):
         self.assertEqual(len(self.mail), n)
 
     def test_a_broken_board_stays_silent(self) -> None:
-        an.load_board.side_effect = an.AnnounceError("down")
-        self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
+        for err in (an.AnnounceError("down"), ValueError("html page"), KeyError("access_token")):
+            an.load_board.side_effect = err
+            self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
+            self.assertIsNone(an.check_verb("run"))
 
     def test_expired_items_are_archived_once_an_hour(self) -> None:
         self.as_project(WMFB)
@@ -261,20 +276,40 @@ class TestBoard(unittest.TestCase):
         self.assertEqual(list(b["items"]), ["a1"])
         self.assertEqual(b["acks"], [f"a1/{BFM}"])
 
-    def test_record_round_trips_through_the_header(self) -> None:
-        rec = {"kind": "item", "id": "a1", "text": "héllo"}
-        raw = __import__("base64").urlsafe_b64encode(json.dumps(rec).encode()).decode().rstrip("=")
-        msg = {
-            "threadId": "t1",
-            "payload": {"headers": [{"name": an.HEADER, "value": raw}, {"name": "Subject", "value": "s"}]},
-        }
+    def test_record_round_trips_through_a_real_mail(self) -> None:
+        rec = {"kind": "item", "id": "a1", "text": "héllo " * 80, "to": [WMFB]}
+        wire = an.compose(rec, "subject", "body", "board@example.com").as_bytes()
+        parsed = email.message_from_bytes(wire, policy=email.policy.default)
+        headers = {k.lower(): v for k, v in parsed.items()}
+        self.assertTrue(all(len(line) <= 78 for line in wire.decode().splitlines()))
+        self.assertEqual(an.parse_record(headers), rec)
+        msg = {"threadId": "t1", "payload": {"headers": [{"name": k, "value": v} for k, v in parsed.items()]}}
         with mock.patch.object(an, "gmail", return_value=msg):
-            self.assertEqual(an._record("m1"), {**rec, "_mid": "m1", "_thread": "t1", "_subject": "s"})
+            self.assertEqual(an._record("m1"), {**rec, "_mid": "m1", "_thread": "t1", "_subject": "[pls] subject"})
         with mock.patch.object(an, "gmail", return_value={"payload": {"headers": []}}):
             self.assertIsNone(an._record("m2"))
 
+    def test_a_cold_cache_fills_over_several_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
+            ids = [f"m{i:03d}" for i in range(an.FETCH_CAP + 5)]
+            with (
+                mock.patch.object(an, "_list_ids", side_effect=lambda q, limit=500: ids if "newer" in q else []),
+                mock.patch.object(an, "_record", side_effect=lambda mid: None) as rec,
+            ):
+                an.load_board()
+                self.assertEqual(rec.call_count, an.FETCH_CAP)
+                an.load_board()  # not throttled: the rest is still owed
+                self.assertEqual(rec.call_count, len(ids))
+
 
 class TestInstallHook(Base):
+    def test_a_broken_settings_file_is_left_alone(self) -> None:
+        path = Path(self.tmp.name) / "settings.json"
+        path.write_text('{"model": "x",}')
+        with self.assertRaisesRegex(an.AnnounceError, "doesn't parse"):
+            an.install_hook(argparse.Namespace(settings=str(path)))
+        self.assertEqual(path.read_text(), '{"model": "x",}')
+
     def test_idempotent_and_keeps_other_hooks(self) -> None:
         path = Path(self.tmp.name) / "settings.json"
         other = {"type": "command", "command": "echo other"}
