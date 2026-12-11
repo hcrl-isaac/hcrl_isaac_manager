@@ -18,6 +18,9 @@ if [ ! -f resources/IsaacLab/uv.lock ]; then  # a clone cut short is replaced, n
     git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" https://github.com/isaac-sim/IsaacLab.git resources/IsaacLab.part
     mv resources/IsaacLab.part resources/IsaacLab
 fi
+# pls test-scripts stages trees with rsync, which cloud images lack
+command -v rsync > /dev/null || { apt-get install -y -qq rsync || { apt-get update -qq && apt-get install -y -qq rsync; }; } \
+    > /dev/null 2>&1 || echo "[cloud] rsync install failed; pls test-scripts staging tests will fail"
 [ -f workspace.yaml ] || printf 'isaaclab:\n  mode: source\n' > workspace.yaml
 
 read -ra extras <<< "$(python3 scripts/resolve_workspace.py --isaaclab-extras)"
