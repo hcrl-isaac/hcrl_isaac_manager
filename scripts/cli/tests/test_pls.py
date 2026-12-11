@@ -299,7 +299,7 @@ class BatchTest(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         fake = types.ModuleType("worktree_env")
         fake.resolve = mock.Mock(
-            return_value=({"robot_rl": "/w/robot_rl", "fb_explore_tasks": "/m/fb_explore_tasks"}, ["robot_rl"])
+            return_value=({"robot_rl": "/w/robot_rl", "fbexplore_tasks": "/m/fbexplore_tasks"}, ["robot_rl"])
         )
         self.run = mock.Mock(return_value=_done())
         for patch in (

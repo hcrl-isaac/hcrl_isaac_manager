@@ -31,7 +31,7 @@ shell it keeps the existing `workspace.yaml`; to write one by hand:
 
 ```yaml
 projects:
-  - fb_explore            # a name from available_projects in workspace.defaults.yaml
+  - fbexplore            # a name from available_projects in workspace.defaults.yaml
   - {name: foo, git: https://github.com/<you>/foo_tasks.git, ref: main}   # a repo outside the catalog
 isaaclab: {mode: source}
 ```

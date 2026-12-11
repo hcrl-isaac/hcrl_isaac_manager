@@ -118,8 +118,8 @@ A run on branches other than what the box's workspace has synced goes through a 
 on that box, every other repo links to the workspace, and the workspace itself is never touched.
 
 ```bash
-scripts/larg/trees.sh stage box1 kick fb_explore_tasks=feat/t1-kick-masked-ball hcrl_isaaclab=feat/train-agent-arg
-CUDA_VISIBLE_DEVICES=0 LARG_HOLDER=<you> scripts/larg/train.sh --tree kick box1 fb_explore/T1-Kick-v0 kick-s1
+scripts/larg/trees.sh stage box1 kick fbexplore_tasks=feat/t1-kick-masked-ball hcrl_isaaclab=feat/train-agent-arg
+CUDA_VISIBLE_DEVICES=0 LARG_HOLDER=<you> scripts/larg/train.sh --tree kick box1 fbexplore/T1-Kick-v0 kick-s1
 scripts/larg/trees.sh list box1
 scripts/larg/trees.sh rm box1 kick-<fingerprint>    # refused while a run from it is alive
 ```

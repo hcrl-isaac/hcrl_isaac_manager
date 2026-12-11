@@ -17,7 +17,7 @@ args, overrides = parser.parse_known_args()
 
 import torch
 
-import fb_explore_tasks  # noqa: F401
+import fbexplore_tasks  # noqa: F401
 import gymnasium as gym
 import hcrl_isaaclab  # noqa: F401
 from isaaclab_tasks.utils.hydra import register_task

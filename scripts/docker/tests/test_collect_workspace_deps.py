@@ -15,8 +15,8 @@ except ImportError:  # the CI test env is stdlib-only; YAML parsing is stubbed b
 import collect_workspace_deps as cd
 
 PARSED = {
-    "defaults": {"always": ["hcrl_isaaclab", "robot_rl"], "available_projects": [{"name": "fb_explore"}]},
-    "user": {"projects": ["fb_explore", {"name": "foo", "git": "https://example.org/foo_tasks.git"}]},
+    "defaults": {"always": ["hcrl_isaaclab", "robot_rl"], "available_projects": [{"name": "fbexplore"}]},
+    "user": {"projects": ["fbexplore", {"name": "foo", "git": "https://example.org/foo_tasks.git"}]},
 }
 
 
@@ -30,10 +30,10 @@ class CatalogueReposTest(unittest.TestCase):
                 return cd.catalogue_repos(defaults, Path(tmp, "resources"), selection if with_selection else None)
 
     def test_an_own_repo_project_is_added(self) -> None:
-        self.assertEqual(self._repos(True), ["hcrl_isaaclab", "robot_rl", "fb_explore_tasks", "foo_tasks"])
+        self.assertEqual(self._repos(True), ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks", "foo_tasks"])
 
     def test_without_a_selection_only_the_catalogue(self) -> None:
-        self.assertEqual(self._repos(False), ["hcrl_isaaclab", "robot_rl", "fb_explore_tasks"])
+        self.assertEqual(self._repos(False), ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks"])
 
 
 if __name__ == "__main__":

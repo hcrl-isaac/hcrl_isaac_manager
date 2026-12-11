@@ -10,7 +10,7 @@ MAP = {
     "Articulation": ("isaaclab.assets", "BaseArticulation"),
     "RigidObject": ("isaaclab.assets", "BaseRigidObject"),
 }
-for repo in ("hcrl_isaaclab", "fb_explore_tasks", "ssti_tasks"):
+for repo in ("hcrl_isaaclab", "fbexplore_tasks", "ssti_tasks"):
     for f in (R / repo).rglob("*.py"):
         s = f.read_text()
         need = set()

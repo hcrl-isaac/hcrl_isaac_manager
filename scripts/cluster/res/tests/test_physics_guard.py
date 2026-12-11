@@ -62,7 +62,7 @@ class GuardTest(unittest.TestCase):
                               capture_output=True, text=True, env=env, cwd=self.d)  # fmt: skip
 
     def test_a_run_that_never_names_physics_refuses_physx_and_says_the_guard_was_live(self) -> None:
-        out = self.run_guarded("--task", "fb_explore/T2-MotionTracking-v0")
+        out = self.run_guarded("--task", "fbexplore/T2-MotionTracking-v0")
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("resolved to PhysX", out.stderr)
         self.assertNotIn("physx up", out.stdout)

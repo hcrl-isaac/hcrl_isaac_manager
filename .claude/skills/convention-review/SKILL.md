@@ -6,7 +6,7 @@ description: In-depth per-branch convention review across the workspace repos â€
 # Convention review
 
 Reviews one or more branches (default: every unmerged branch in
-`resources/{hcrl_isaaclab,robot_rl,fb_explore_tasks,ssti_tasks,hcrl_sim2real}`)
+`resources/{hcrl_isaaclab,robot_rl,fbexplore_tasks,ssti_tasks,hcrl_sim2real}`)
 against the project charter, then applies mechanical fixes and reports design findings for sign-off.
 Invoke as `/convention-review [repo:branch[:base] ...]`; with no args, discover targets via
 `git branch -vv` + open PRs (`gh pr list`) and order them bottom-of-stack first (`gh stack` order).

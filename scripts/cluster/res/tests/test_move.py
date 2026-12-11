@@ -148,12 +148,12 @@ class PinTest(unittest.TestCase):
             mock.patch.object(move, "read_stage", lambda st, rel: files.get(rel)),
             mock.patch.object(move.ev, "local_workspace", lambda: "/m"),
             mock.patch.object(
-                move.ev, "local_code", lambda ws, wt: {"fb_explore_tasks": "/m/resources/fb_explore_tasks"}
+                move.ev, "local_code", lambda ws, wt: {"fbexplore_tasks": "/m/resources/fbexplore_tasks"}
             ),
             mock.patch.object(move.subprocess, "run", lambda cmd, **kw: tried.append(cmd) or mock.Mock(returncode=0)),
         ):
             move.pin_code(None, "move-t")
-        self.assertEqual(tried[0][2], "/m/resources/fb_explore_tasks")
+        self.assertEqual(tried[0][2], "/m/resources/fbexplore_tasks")
         self.assertEqual(tried[0][-1], "abc")
 
     def test_the_asset_repos_a_run_shipped_are_pinned_with_its_code(self) -> None:
