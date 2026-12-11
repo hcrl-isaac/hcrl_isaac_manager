@@ -138,7 +138,9 @@ def _log(msg: str) -> None:
 def credentials() -> dict[str, str]:
     """Client id, secret and refresh token: from the PLS_ANNOUNCE_GMAIL_* secrets, else `pls announce auth`'s file."""
     if all(os.environ.get(k) for k in CRED_ENV):
-        return dict(zip(("client_id", "client_secret", "refresh_token"), (os.environ[k] for k in CRED_ENV)))
+        return dict(
+            zip(("client_id", "client_secret", "refresh_token"), (os.environ[k] for k in CRED_ENV), strict=True)
+        )
     creds = _read_json(CRED_FILE, None)
     if not creds:
         raise AnnounceError(
@@ -569,7 +571,7 @@ def auth(args: argparse.Namespace) -> None:
     got: dict[str, str] = {}
 
     class Catch(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - the stdlib's handler name
+        def do_GET(self) -> None:  # the stdlib's handler name
             got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)))
             self.send_response(200)
             self.end_headers()
@@ -612,7 +614,7 @@ def auth(args: argparse.Namespace) -> None:
     creds = {"client_id": args.client_id, "client_secret": args.client_secret, "refresh_token": r["refresh_token"]}
     _write_json(CRED_FILE, creds, mode=0o600)
     print(f"[announce] saved {CRED_FILE}. For cloud threads, add these three secrets to the cloud environment:")
-    for k, v in zip(CRED_ENV, creds.values()):
+    for k, v in zip(CRED_ENV, creds.values(), strict=True):
         print(f"  {k}={v}")
 
 
