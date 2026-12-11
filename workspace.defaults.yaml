@@ -18,8 +18,8 @@ available_projects:
   - name: ssti
     description: SSTI traversal + MCP crab tasks
     default: true
-  - name: hhlm
-    description: Hierarchical humanoid loco-manipulation tasks
+  - name: fb_explore
+    description: FB-Explore humanoid tasks (the FB-CPR low level and the task policies over it)
     default: true
   - name: mbrl
     description: Model-based RL tasks (SuperMimic world-model tracking, world-model BFM)

@@ -268,7 +268,7 @@ class AfterCutTest(StateTest):
 
     def test_a_resume_whose_code_cannot_be_rebuilt_says_so_and_records_the_failure(self) -> None:
         def no_pin(st: object, tag: str) -> None:
-            sys.exit("[move] cannot check out hhlm_tasks at 04b6bd5d: No space left on device")
+            sys.exit("[move] cannot check out fb_explore_tasks at 04b6bd5d: No space left on device")
 
         with mock.patch.object(resume.move, "pin_code", no_pin), mock.patch("sys.stderr"):
             new = resume._pinned(

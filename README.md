@@ -75,7 +75,7 @@ Everything runs through `pls run`; `--on <where>` picks the place, and the scrip
 **This machine:**
 ```bash
 ilab                                                   # activate the ilab venv + cd to the manager dir
-pls run train --task <task-id> [--source <ssti|hhlm>] # run any hcrl_isaaclab script from here
+pls run train --task <task-id> [--source <ssti|fb_explore>] # run any hcrl_isaaclab script from here
 ```
 `pls run <script> <args>` runs any `hcrl_isaaclab/scripts/<script>.py` from the manager dir (no need
 to cd into the extension): `pls run play --task <id> --checkpoint <path>`, `pls run video_logger …`,

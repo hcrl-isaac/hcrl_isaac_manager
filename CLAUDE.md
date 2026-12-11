@@ -27,7 +27,7 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   (the composed repos, gitignored).
 - **`resources/hcrl_isaaclab/`**: core extension (tasks, assets, mdp, utils, `scripts/train.py` and friends).
 - **`resources/robot_rl/`**: RL package (PPO, SAC, FB-CPR runners, models, storage).
-- **`resources/<project>_tasks/`**: per-project task repos (e.g. `hhlm_tasks`, `ssti_tasks`).
+- **`resources/<project>_tasks/`**: per-project task repos (e.g. `fb_explore_tasks`, `ssti_tasks`).
 - **`resources/<name>_robots/`, `hcrl_robots`, `motion_datasets`**: asset and data repos. Configs reach them through
   `hcrl_isaaclab/utils/paths.py:RESOURCES_DIR` (this workspace's `resources/`), never through symlinks.
 - **`resources/hcrl_vlm/`**: VLM and video-model inference with no Isaac Lab import (text-to-video, frame
@@ -36,8 +36,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 - Which repos are present: `workspace.defaults.yaml` (`always`, `available_projects`, `refs`) merged with the
   gitignored per-user `workspace.yaml`; `pls resolve` turns that into a flat `gitman.yaml` and fetches every repo.
   A repo without a `refs:` entry tracks `main`. A task repo outside the catalog is a `workspace.yaml` `projects:`
-  entry with its own URL (`{name, git, ref}`); repos only one project needs (e.g. `hcrl_sim2real` for hhlm) come
-  through that project's `dependencies.yaml`, not `always`.
+  entry with its own URL (`{name, git, ref}`); repos only one project needs (e.g. `hcrl_sim2real` for fb_explore)
+  come through that project's `dependencies.yaml`, not `always`.
 
 ## Python environment
 

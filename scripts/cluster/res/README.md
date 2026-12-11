@@ -120,7 +120,7 @@ pls run --on lab-a100 --holder "<holder>" \
 pls run --on box1:2 --holder "<holder>" --checkpoint ./model_200.pt -- probe.py     # exported as CHECKPOINT
 pls run --on lease:<id> --holder "<holder>" --wt my-feature -- probe.py               # your lease, a worktree set
 pls run --on box3:1 --wt legacy --holder "<holder>" --detach \
-    -- train --task hhlm/T1-Kick-v0 --headless --video on                              # train a branch on an ssh box
+    -- train --task fb_explore/T1-Kick-v0 --headless --video on                              # train a branch on an ssh box
 pls run --on local:0 --holder "<holder>" -- probe.py                                  # this machine's card 0
 pls run --on c571-003:3 --holder "<holder>" --wt my-feature --detach -- census.py     # a sentinel's free card
                                                      # (c571-003:3557743:3 when the node runs several of your jobs)
