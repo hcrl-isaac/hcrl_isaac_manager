@@ -39,3 +39,6 @@ scripts/cluster/exports/
 
 # per-user compute overrides (login names, extra pools)
 /scripts/cluster/res/compute.local.toml
+
+# cloud profile (scripts/cloud/): one venv build at a time
+.cloud-setup.lock

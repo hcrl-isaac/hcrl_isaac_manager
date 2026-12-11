@@ -8,10 +8,27 @@ import sys
 from collections.abc import Callable, Sequence
 
 from hcrl_cli import infra, launch, proc, workspace
-from hcrl_cli.proc import ROOT
+from hcrl_cli.proc import CLOUD_MARKER, ROOT
 from hcrl_cli.sim2real import sim2real
 
 KEEP_CWD = {"sim2real"}  # verbs whose path arguments are relative to the caller, not the manager root
+CLOUD_VERBS = {"test", "test-scripts", "run", "sim2real"}  # what a cloud venv (no Isaac Sim, no compute) can do
+CLOUD_RUN_OPTS = ("--on", "--batch", "--stop", "--move", "--watch")  # pls run options that reach compute
+CLOUD_REFUSAL = (
+    "[pls] {what} needs a workspace machine with its compute; this cloud container has only the CPU-test profile\n"
+    "      (pls test, pls test-scripts, pls run of Kit-free scripts). Run it there, e.g. through Remote Control."
+)
+
+
+def _cloud_refusal(verb: str, args: list[str]) -> str | None:
+    """Why a cloud venv cannot run this command, or None when it can."""
+    if verb not in CLOUD_VERBS:
+        return CLOUD_REFUSAL.format(what=f"pls {verb}")
+    if verb == "run" and args and args[0].startswith("-"):  # as launch._split: no leading option, no options
+        opts = args[: args.index("--")] if "--" in args else args
+        if any(a.partition("=")[0] in CLOUD_RUN_OPTS for a in opts):
+            return CLOUD_REFUSAL.format(what="pls run " + "/".join(CLOUD_RUN_OPTS))
+    return None
 
 
 def _no_args(fn: Callable[[], None]) -> Callable[[list[str]], None]:
@@ -124,6 +141,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(2)
     # argparse sees only the verb: the rest reaches the verb byte for byte, a literal `--` included.
     verb = p.parse_args(argv[:1]).verb
+    if CLOUD_MARKER.is_file() and (why := _cloud_refusal(verb, argv[1:])):
+        sys.exit(why)
     proc.CALLER_CWD = os.getcwd()
     if verb not in KEEP_CWD:
         os.chdir(ROOT)  # the other verbs run from the manager root, whatever the caller's cwd

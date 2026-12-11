@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]  # src/hcrl_cli/proc.py -> the manager root
 VENV = "ilab"
 VENV_PY = f"{VENV}/bin/python"  # relative to ROOT, the cwd of every command
+CLOUD_MARKER = ROOT / VENV / "CLOUD"  # written by scripts/cloud/setup.sh: a CPU-test venv in a cloud container
 BASH_UTILS = ROOT / "scripts" / "utils.sh"
 RC_FILE = Path.home() / ".bashrc"
 CALLER_CWD = os.getcwd()  # where `pls` was started; set again by main() before it moves to ROOT
