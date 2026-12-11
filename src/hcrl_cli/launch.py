@@ -259,15 +259,19 @@ def _with_names(extra: list[str]) -> set[str]:
     return {spec.partition("=")[0] for spec in specs}
 
 
-def _card_script(script: str, shipped: set[str] = frozenset()) -> str:
-    """The card backend's script: a named one, ``<repo>:<path>`` of a workspace or ``--with`` repo, or a local file."""
+def _card_script(script: str, shipped: set[str] = frozenset(), tree: bool = False) -> str:
+    """The card backend's script: a named one, ``<repo>:<path>`` of a workspace or ``--with`` repo, or a local file.
+
+    With ``tree``, any ``<repo>:<path>`` passes, since the backend checks it in the staged tree (which can hold a repo
+    this workspace no longer has).
+    """
     if _is_name(script):
         return f"{CORE}:scripts/{script}.py"
     named = _repo_path(script)
     if named:
         return f"{named[0]}:{named[1]}"
     repo, sep, rel = script.partition(":") if ":" in script else script.partition("/")
-    if sep and rel and repo in shipped:  # the backend checks the file in the shipped repo
+    if sep and rel and (repo in shipped or (tree and ":" in script and not Path(proc.CALLER_CWD, script).exists())):
         return f"{repo}:{rel}"
     return _local_file(script)
 
@@ -376,5 +380,5 @@ def main(argv: list[str]) -> None:
         wt = ["--wt", ns.wt] if ns.wt else ["--tree", ns.tree] if ns.tree else []
         if ns.on.startswith("local:"):
             _disk_guard()
-        target = ["--cmd", script] if ns.cmd else [_card_script(script, _with_names(extra))]
+        target = ["--cmd", script] if ns.cmd else [_card_script(script, _with_names(extra), bool(ns.tree))]
         handoff([*CARD_CMD, *extra, *_card_flags(ns.on, _has_cpus(extra)), *wt, *target, "--", *args])

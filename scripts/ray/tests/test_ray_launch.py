@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import preflight
 from job_args import split_jobs
-from worktree_env import workspace_repos
+from worktree_env import set_worktree, workspace_repos
 
 
 class SplitJobsTest(unittest.TestCase):
@@ -55,6 +55,22 @@ class WorkspaceReposTest(unittest.TestCase):
 
     def test_without_gitman_every_checkout_counts(self) -> None:
         self.assertIn("hhlm_tasks", workspace_repos(str(self.resources)))
+
+    def test_a_set_takes_a_renamed_repos_worktree_from_its_old_checkout(self) -> None:
+        old = self.resources / "hhlm_tasks" / "worktrees" / "feat"
+        (old / "hhlm_tasks").mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), str(old))
+        self.assertIn("pre-rename name is hhlm_tasks", err.getvalue())
+        self.assertIn("package is still hhlm_tasks", err.getvalue())
+        self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", ""), "")
+        self.assertEqual(set_worktree(str(self.resources), "hcrl_robots", "feat"), "")
+
+    def test_a_set_with_worktrees_in_both_the_old_and_new_checkout_is_refused(self) -> None:
+        for repo in ("hhlm_tasks", "fbexplore_tasks"):
+            (self.resources / repo / "worktrees" / "feat").mkdir(parents=True)
+        with self.assertRaisesRegex(SystemExit, "keep one"):
+            set_worktree(str(self.resources), "fbexplore_tasks", "feat")
 
 
 class FileMountsTest(unittest.TestCase):

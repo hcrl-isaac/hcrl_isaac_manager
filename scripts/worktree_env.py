@@ -20,6 +20,8 @@ import glob
 import os
 import sys
 
+from renamed_projects import RENAMED_PROJECTS
+
 MANAGER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RESOURCES_DIR = os.path.join(MANAGER_DIR, "resources")
 # repos that join a set only through a worktree of their own: without one, a run imports the target's own install
@@ -27,6 +29,9 @@ WT_ONLY_REPOS = ("holosoma",)
 # repo -> its importable package root inside the repo, where that is not the repo root (holosoma's is the
 # retargeting package the workspace installs editable); every other repo imports from its root
 SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting"}
+# a renamed project's old task repo -> its current one: a set's worktree under the old checkout stands in for the new
+LEGACY_REPOS = {f"{old}_tasks": f"{new}_tasks" for old, new in RENAMED_PROJECTS.items()}
+_noted: set[str] = set()
 
 
 def import_root(root: str, repo: str) -> str:
@@ -72,6 +77,36 @@ def _gitman_names(path: str) -> set[str] | None:
         return None
 
 
+def set_worktree(resources: str, repo: str, name: str) -> str:
+    """The set ``name``'s worktree of ``repo``, looked up under the repo's pre-rename checkouts too.
+
+    Args:
+        resources: The workspace ``resources/`` directory.
+        repo: The repo's current name.
+        name: Worktree-set name, or empty for none.
+
+    Returns:
+        The worktree path, or "" when the set has none; exits when both the old and the new checkout have one.
+    """
+    if not name:
+        return ""
+    names = [repo, *(old for old, new in LEGACY_REPOS.items() if new == repo)]
+    found = [d for r in names if os.path.isdir(d := os.path.join(resources, r, "worktrees", name))]
+    if len(found) > 1:
+        raise SystemExit(f"[worktree] {name}: {repo} has a worktree in each of {', '.join(found)}; keep one")
+    if not found:
+        return ""
+    wt = found[0]
+    old = os.path.basename(os.path.dirname(os.path.dirname(wt)))
+    if old != repo and wt not in _noted:
+        _noted.add(wt)
+        note = f"[worktree] {name}: {repo} from {wt} (its checkout's pre-rename name is {old})"
+        if not os.path.isdir(os.path.join(wt, repo)) and os.path.isdir(os.path.join(wt, old)):
+            note += f"; its package is still {old}, which a current hcrl_isaaclab skips: merge {repo} main into it"
+        print(note, file=sys.stderr)
+    return wt
+
+
 def resolve(name: str) -> tuple[dict[str, str], list[str]]:
     """Map each workspace repo to its resolved root for the named worktree set.
 
@@ -87,8 +122,8 @@ def resolve(name: str) -> tuple[dict[str, str], list[str]]:
         main = os.path.join(RESOURCES_DIR, repo)
         if not os.path.isdir(main):
             continue
-        wt = os.path.join(main, "worktrees", name) if name else ""
-        if name and os.path.isdir(wt):
+        wt = set_worktree(RESOURCES_DIR, repo, name)
+        if wt:
             paths[repo] = wt
             overridden.append(repo)
         else:

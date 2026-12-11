@@ -522,7 +522,7 @@ class SlurmTest(unittest.TestCase):
         t = ev.Target("horizon", "slurm", "c101-035", 1, "u@login", "/w", "/w/artifacts", job="57902", uuid="GPU-ab")
         with mock.patch.object(ev, "profile_value", return_value=""), \
                 mock.patch.object(ev.subprocess, "run", return_value=mock.Mock(returncode=0, stderr="")) as run:  # fmt: skip
-            self.assertIn("legacy-96a4393458", ev.use_tree(t, "legacy-96a4393458"))
+            self.assertIn("legacy-96a4393458", ev.use_tree(t, "legacy-96a4393458")[0])
         remote = run.call_args.args[0][-1]
         self.assertIn("[ -f /w/trees/legacy-96a4393458/.complete ] && touch /w/trees/legacy-96a4393458", remote)
         for rc, msg in ((1, "no complete tree"), (255, "could not reach")):
@@ -532,6 +532,21 @@ class SlurmTest(unittest.TestCase):
                 ev.use_tree(t, "legacy-96a4393458")
         with self.assertRaises(SystemExit):
             ev.use_tree(t, "../etc")
+
+    def test_a_tree_script_is_found_under_its_repos_old_or_new_name(self) -> None:
+        t = ev.Target("horizon", "slurm", "c101-035", 1, "u@login", "/w", "/w/artifacts", job="57902", uuid="GPU-ab")
+        found = mock.Mock(returncode=0, stdout="hhlm_tasks\n", stderr="")
+        with mock.patch.object(ev, "profile_value", return_value=""), \
+                mock.patch.object(ev.subprocess, "run", return_value=found) as run, \
+                contextlib.redirect_stderr(io.StringIO()):  # fmt: skip
+            self.assertEqual(ev.use_tree(t, "old", "fbexplore_tasks", "s.py")[1], "hhlm_tasks")
+        remote = run.call_args.args[0][-1]
+        self.assertIn("/w/trees/old/fbexplore_tasks/s.py", remote)
+        self.assertIn("/w/trees/old/hhlm_tasks/s.py", remote)
+        with mock.patch.object(ev, "profile_value", return_value=""), \
+                mock.patch.object(ev.subprocess, "run", return_value=mock.Mock(returncode=4, stdout="", stderr="")), \
+                self.assertRaisesRegex(SystemExit, "no fbexplore_tasks/s.py"):  # fmt: skip
+            ev.use_tree(t, "old", "fbexplore_tasks", "s.py")
 
     def test_a_staged_tree_id_is_read_from_develop_stage(self) -> None:
         out = "  robot_rl /p abc worktree 123\nRun with: pls run --on amd-rtx --tree res-eval-0123456789 -- <script>\n"
@@ -1355,7 +1370,8 @@ class EvalRunTest(Isolated):
         (ws / "ilab" / "bin").mkdir(parents=True)
         (ws / "ilab" / "bin" / "python").symlink_to(sys.executable)
         (ws / "scripts").mkdir()
-        shutil.copy(RES.parents[1] / "worktree_env.py", ws / "scripts")
+        for name in ("worktree_env.py", "renamed_projects.py"):
+            shutil.copy(RES.parents[1] / name, ws / "scripts")
         for repo in ("hcrl_isaaclab", "robot_rl"):
             (ws / "resources" / repo).mkdir(parents=True)
         self.pool = Pool("local", "local", {"workspace": str(ws), "scratch": str(self.tmp / "scratch")})
@@ -1622,6 +1638,22 @@ class EvalRunTest(Isolated):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"FILE {pkg / '__init__.py'}", out)
         self.assertIn(f"holosoma {wt} ", out, "MANIFEST is printed with holosoma's line")
+
+    def test_a_renamed_repos_script_runs_from_its_worktree_in_the_set(self) -> None:
+        resources = self.tmp / "ws" / "resources"
+        (resources / "fbexplore_tasks").mkdir()
+        wt = resources / "hhlm_tasks" / "worktrees" / "feat"
+        (wt / "scripts").mkdir(parents=True)
+        (wt / "scripts" / "x.py").write_text("print('RAN')\n")
+        (self.tmp / "ws" / "gitman.yaml").write_text(
+            "".join(f"- name: {n}\n" for n in ("hcrl_isaaclab", "robot_rl", "fbexplore_tasks"))
+        )
+        self.script = "hhlm_tasks:scripts/x.py"
+        with mock.patch.object(ev, "local_workspace", return_value=str(self.tmp / "ws")):
+            self.assertEqual(ev.local_code(str(self.tmp / "ws"), "feat")["fbexplore_tasks"], str(wt))
+            rc, out = self._eval("--any", "--wt", "feat")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RAN", out)
 
     def test_an_unshipped_repo_script_is_refused_before_a_lease(self) -> None:
         self.script = "nope:scripts/train.py"

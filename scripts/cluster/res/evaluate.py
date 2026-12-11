@@ -598,9 +598,9 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
         main = os.path.join(resources, repo)
         if repo.endswith("_robots") or not os.path.isdir(main):
             continue
-        wdir = os.path.join(main, "worktrees", wt) if wt else ""
-        overridden |= bool(wdir) and os.path.isdir(wdir)
-        code[repo] = wdir if wdir and os.path.isdir(wdir) else main
+        wdir = wenv.set_worktree(resources, repo, wt)
+        overridden |= bool(wdir)
+        code[repo] = wdir or main
     for repo in WT_ONLY_REPOS:  # without its worktree in the set, the target's own install is imported
         wdir = os.path.join(resources, repo, "worktrees", wt) if wt else ""
         if wdir and os.path.isdir(wdir):
@@ -1030,28 +1030,40 @@ TREE_KEEP_DAYS = 14  # an unused res-eval tree older than this is removed when a
 SNAPSHOT_RW_DIRS = ("logs", "outputs", "wandb")
 
 
-def use_tree(t: Target, tree: str) -> str:
+def use_tree(t: Target, tree: str, repo: str = "", rel: str = "") -> tuple[str, str]:
     """Check that an already-staged code tree is complete on the cluster and mark it used, for ``--tree``.
 
     Args:
         t: The SLURM target.
         tree: The tree id (``develop stage``'s name, e.g. ``legacy-96a4393458``).
+        repo: A ``<repo>:<rel>`` script's repo, checked in the tree under its current or pre-rename name.
+        rel: That script's path within the repo.
 
     Returns:
-        The MANIFEST line for the tree.
+        The MANIFEST line for the tree, and the name ``repo`` has in it.
     """
     if not re.fullmatch(r"[\w.-]+", tree):
         sys.exit(f"[res] --tree {tree!r}: a tree id is letters, digits, . _ -")
     q = shlex.quote
     path = f"{profile_value(t.pool, 'CLUSTER_TREES_DIR') or f'{t.workspace}/trees'}/{tree}"
     # touched as a reused tree is (its mtime is its last use), so a concurrent prune keeps it
-    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, f"[ -f {q(path)}/.complete ] && touch {q(path)}"],
-                           capture_output=True, text=True)  # fmt: skip
+    cmd = f"[ -f {q(path)}/.complete ] && touch {q(path)}"
+    if repo:  # a tree staged before a rename holds the repo under its old name
+        legacy = _worktree_env().LEGACY_REPOS
+        names = [repo, *([legacy[repo]] if repo in legacy else []), *(o for o, n in legacy.items() if n == repo)]
+        found = "; ".join(f"[ -f {q(f'{path}/{n}/{rel}')} ] && echo {q(n)} && exit 0" for n in dict.fromkeys(names))
+        cmd = f"{{ {cmd}; }} || exit 1; {found}; exit 4"
+    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True, text=True)
     if check.returncode == 255:
         sys.exit(f"[res] could not reach {t.pool} to check the code tree: {check.stderr.strip()[:200]}")
+    if check.returncode == 4:
+        sys.exit(f"[res] --tree {tree}: no {repo}/{rel} in {path} on {t.pool}")
     if check.returncode != 0:
         sys.exit(f"[res] --tree {tree}: no complete tree at {path} on {t.pool} (`pls stage --on {t.pool} list`)")
-    return f"code: staged tree {tree} on {t.pool} (as staged; nothing shipped from here)"
+    named = check.stdout.strip().splitlines()[-1] if repo and check.stdout.strip() else repo
+    if named != repo:
+        print(f"[res] --tree {tree}: {repo}:{rel} runs from its {named} (the tree's name for it)", file=sys.stderr)
+    return f"code: staged tree {tree} on {t.pool} (as staged; nothing shipped from here)", named
 
 
 def stage_tree(t: Target, code: dict[str, str], data: dict[str, str] | None = None) -> str:
@@ -2008,12 +2020,16 @@ def _takes_launcher_args(path: str) -> bool:
         return False
 
 
-def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | None = None) -> tuple[str, str]:
+def _repo_script(
+    spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | None = None, tree: str = ""
+) -> tuple[str, str]:
     """``(repo, path)`` for a ``<repo>:<path>`` script inside a shipped package repo, else ``("", "")``.
 
     Args:
         spec: The script argument.
         wt: The worktree set, which decides where the file is checked.
+        siblings: The ``--with`` repos, which ship too.
+        tree: A staged tree the run uses, whose own copy ``use_tree`` checks instead.
 
     Returns:
         The repo and the path within it; exits when the repo is not shipped or the file is missing.
@@ -2021,7 +2037,14 @@ def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | 
     if os.path.exists(spec) or ":" not in spec:
         return "", ""
     repo, _, rel = spec.partition(":")
+    if tree and repo not in (siblings or {}):
+        if not re.fullmatch(r"[\w.-]+", repo):
+            sys.exit(f"[res] {spec}: a repo name is letters, digits, . _ -")
+        return repo, rel
     code = {**local_code(local_workspace(), wt), **{n: src for n, (src, _) in (siblings or {}).items()}}
+    if repo not in code and (new := _worktree_env().LEGACY_REPOS.get(repo)) in code:
+        print(f"[res] {spec}: {repo} is now {new}", file=sys.stderr)
+        repo = new
     if repo not in code:
         sys.exit(f"[res] {spec}: {repo} is not a shipped repo ({', '.join(code)})")
     if not os.path.isfile(os.path.join(code[repo], rel)):
@@ -2382,7 +2405,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     if args.cmd:  # a command line, run as given on the card: nothing to check or ship but the code
         repo, rel, script = "", "", args.script
     else:
-        repo, rel = _repo_script(args.script, args.wt, siblings)
+        repo, rel = _repo_script(args.script, args.wt, siblings, args.tree)
         script = os.path.abspath(args.script) if not repo else rel
         if not repo and not os.path.isfile(script):
             sys.exit(f"[res] no script {args.script}")
@@ -2390,7 +2413,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     if repo in siblings:
         local_file = os.path.join(siblings[repo][0], rel)
     else:
-        local_file = script if not repo else os.path.join(local_code(local_workspace(), args.wt)[repo], rel)
+        shipped = local_code(local_workspace(), args.wt)  # a --tree script's repo may be only in the tree
+        local_file = script if not repo else os.path.join(shipped[repo], rel) if repo in shipped else ""
     launcher = not args.cmd and _takes_launcher_args(local_file)
     if args.lease and "," in args.lease:
         sys.exit("[res] several leases (lease:A,B) run a job list: add --jobs FILE --out DIR")
@@ -2519,7 +2543,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.tree:  # an already-staged tree, every repo as it was staged
             if t.kind != "slurm":
                 sys.exit("[res] --tree runs in a cluster's staged code tree: a SLURM card (box cards ship --wt)")
-            pythonpath, manifest, stage.tree = [], [use_tree(t, args.tree)], args.tree
+            line, repo = use_tree(t, args.tree, *((repo, rel) if repo and repo not in siblings else ()))
+            pythonpath, manifest, stage.tree = [], [line], args.tree
         else:
             code = local_code(source, args.wt)
             pythonpath, manifest = stage.sync_code(
