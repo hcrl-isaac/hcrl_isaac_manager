@@ -671,7 +671,7 @@ class CloudTest(unittest.TestCase):
             mock.patch.object(cli, "CLOUD_MARKER", marker),
             mock.patch.object(infra, "handoff", _handoff),
             mock.patch.object(workspace, "handoff", _handoff),
-            mock.patch.object(launch, "main", side_effect=HandoffError(["run"], None)),
+            mock.patch.dict(cli.VERBS, run=(*cli.VERBS["run"][:3], mock.Mock(side_effect=HandoffError(["run"], None)))),
             mock.patch("os.chdir"),
             self.assertRaises((SystemExit, HandoffError)) as ctx,
         ):
