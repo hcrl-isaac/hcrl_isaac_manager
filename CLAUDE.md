@@ -65,6 +65,10 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   (`pls run --on <c> --batch -- ...`) or hold a node (`pls res hold --on <c>`, release with `pls res drop`) and run
   on its cards (`pls run --on <c> -- ...`, `--gpus N` for one run across N cards). `pls jobs --on <c>` lists,
   follows and stops jobs; `pls shell --on <c>` opens a shell on the held node.
+- **A cluster's data can be stale.** Runs there load the cluster's one shared copy of the data repos. The first
+  command over each new connection (whoever opened it) prints the files that differ from this workspace's, or
+  `data --check` does: before launching, check `pls jobs --on <c>` for runs that read them, then
+  `pls stage --on <c> data` (committed files only; it adds and overwrites, never deletes).
 - **Runtimes:** an ssh box runs from an Isaac Lab 3 install root (`pls run --root <dir>`); SLURM and Ray run the
   shared image (`scripts/docker/`, as a `.sif` on SLURM), built and pushed per cluster by `pls setup --on <c>`.
   The workspace code is mounted into it at job start, so code changes need no rebuild; dependency changes do.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# trees.sh's data push through an ssh stub: new data files reach the cluster's shared copy, a Git LFS pointer never
-# overwrites the real file there, a local symlink never replaces the cluster's, and the data repo's worktrees never ship.
+# trees.sh's data push through an ssh stub: new committed data files reach the cluster's shared copy, while a Git LFS
+# pointer, an uncommitted file, a local symlink and the data repo's worktrees never ship.
 set -euo pipefail  # as cluster_dev.sh runs: a helper's stray non-zero status must not end the push
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 T="$(mktemp -d)"
@@ -34,6 +34,8 @@ cp "$R/amass/big.pt" "$T/big.orig"
 mkdir -p "$R/lafan1" "$L/lafan1" "$T/cluster_target"
 ln -s "$T/only_here/t2.pt" "$L/lafan1/t2.pt"  # a link to a path the cluster lacks
 ln -s "$T/cluster_target/t2.pt" "$R/lafan1/t2.pt"
+git -C "$L" init -q && git -C "$L" add -A && git -C "$L" -c user.name=t -c user.email=t@t commit -qm data
+head -c 2000 /dev/urandom > "$L/lafan1/scratch.pt"  # not committed
 
 log() { :; }
 err() { echo "$*" >&2; }
@@ -56,5 +58,6 @@ check "its manifest ships" '[ -f "$R/ibfm/new.manifest.json" ]'
 check "an LFS pointer leaves the real file alone" 'cmp -s "$T/big.orig" "$R/amass/big.pt"'
 check "worktrees never ship" '[ ! -e "$R/worktrees" ]'
 check "non-data files never ship" '[ ! -e "$R/README.md" ]'
+check "an uncommitted data file never ships" '[ ! -e "$R/lafan1/scratch.pt" ]'
 check "a local symlink leaves the cluster's alone" '[ "$(readlink "$R/lafan1/t2.pt")" = "$T/cluster_target/t2.pt" ]'
 [ "$fails" -eq 0 ]
