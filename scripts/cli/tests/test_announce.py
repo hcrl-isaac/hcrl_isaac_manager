@@ -1,6 +1,6 @@
 """`pls announce` (src/hcrl_cli/announce.py): addressing, validation, delivery by the hook, blocking.
 
-GitHub is stubbed: the board is an in-memory dict and writes are recorded, never sent.
+Gmail is stubbed: the board is an in-memory dict and mail is recorded, never sent.
 """
 
 import argparse
@@ -34,6 +34,8 @@ def item(
 ) -> dict:
     created = an.now() - age
     return {
+        "kind": "item",
+        "_mid": f"m-{iid}",
         "id": iid,
         "from": frm,
         "to": list(to),
@@ -48,7 +50,14 @@ def item(
 
 
 def board(*items: dict, acks: tuple[str, ...] | list[str] = ()) -> dict:
-    return {"fetched": 0, "head": "h", "items": {i["id"]: i for i in items}, "acks": list(acks), "projects": PROJECTS}
+    recs = {i["_mid"]: i for i in items}
+    return {
+        "fetched": 0,
+        "records": recs,
+        "items": {i["id"]: i for i in items},
+        "acks": list(acks),
+        "projects": PROJECTS,
+    }
 
 
 class Base(unittest.TestCase):
@@ -64,10 +73,11 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
         os.environ.pop("PLS_PROJECT", None)
         self.board = board()
-        self.commits = []
+        self.mail, self.archived = [], []
         for name, fn in (
             ("load_board", lambda max_age=an.REFRESH_S: self.board),
-            ("commit", lambda changes, message: self.commits.append((changes, message)) or "sha"),
+            ("post", lambda record, subject, text, **kw: self.mail.append((record, subject)) or "mid"),
+            ("archive", lambda ids: self.archived.append(list(ids))),
         ):
             p = mock.patch.object(an, name, side_effect=fn)
             p.start()
@@ -105,13 +115,11 @@ class TestSend(Base):
     def send(self, *argv: str) -> tuple[dict, str]:
         args = an.parser().parse_args(list(argv))
         an.send(args)
-        return self.commits[-1]
+        return self.mail[-1]
 
     def test_normal_send_writes_one_item(self) -> None:
         self.as_project(INFRA, "infra")
-        changes, message = self.send("--to", "world-model FB", "bundles renamed")
-        (path,) = changes
-        it = json.loads(changes[path])
+        it, message = self.send("--to", "world-model FB", "bundles renamed")
         self.assertEqual((it["from"], it["to"], it["urgent"]), (INFRA, [WMFB], False))
         self.assertEqual(an.parse_stamp(it["expires"]) - an.parse_stamp(it["created"]), dt.timedelta(days=1))
         self.assertEqual(message, "infra -> world-model FB: bundles renamed")
@@ -133,8 +141,7 @@ class TestSend(Base):
             self.send("--to", "all", "--block", "run", "--block-for", "2h", *why, "x")
         with self.assertRaisesRegex(an.AnnounceError, "never announce"):
             self.send("--to", "all", "--block", "announce", "--block-for", "1h", *why, "x")
-        changes, message = self.send("--to", "all", "--block", "run,stage", "--block-for", "30m", *why, "x")
-        it = json.loads(next(iter(changes.values())))
+        it, message = self.send("--to", "all", "--block", "run,stage", "--block-for", "30m", *why, "x")
         self.assertEqual((it["block"], it["urgent"]), (["run", "stage"], True))
         self.assertTrue(message.startswith("[blocking] infra -> all"))
 
@@ -191,23 +198,24 @@ class TestHook(Base):
 
     def test_a_wake_name_renames_but_a_thread_start_name_does_not(self) -> None:
         self.run_hook("UserPromptSubmit", self.wake(WMFB, "world-model FB v2"))
-        projects = json.loads(self.commits[-1][0]["projects.json"])
-        self.assertEqual(projects[WMFB]["name"], "world-model FB v2")
-        n = len(self.commits)
+        record, subject = self.mail[-1]
+        self.assertEqual((record["kind"], record["id"], record["name"]), ("project", WMFB, "world-model FB v2"))
+        self.assertEqual(subject, "project rename world-model FB -> world-model FB v2")
+        n = len(self.mail)
         self.run_hook("UserPromptSubmit", 'Project: "SuperMimic" (id: chan_01WorldModelFBxxxxxxxx)')
-        self.assertEqual(len(self.commits), n)
+        self.assertEqual(len(self.mail), n)
 
     def test_a_broken_board_stays_silent(self) -> None:
         an.load_board.side_effect = an.AnnounceError("down")
         self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
 
-    def test_expired_items_are_cleaned_once_an_hour(self) -> None:
+    def test_expired_items_are_archived_once_an_hour(self) -> None:
         self.as_project(WMFB)
-        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)), acks=[f"acks/old/{WMFB}"])
+        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)), item("new", [WMFB]))
         self.run_hook("PostToolUse")
-        self.assertEqual(set(self.commits[-1][0]), {"items/old.json", f"acks/old/{WMFB}"})
+        self.assertEqual(self.archived, [["m-old"]])
         self.run_hook("PostToolUse")
-        self.assertEqual(len(self.commits), 1)
+        self.assertEqual(len(self.archived), 1)
 
 
 class TestBlocking(Base):
@@ -217,7 +225,7 @@ class TestBlocking(Base):
         self.assertIn("blocked by an announcement", an.check_verb("run"))
         self.assertIsNone(an.check_verb("test"))
         self.assertIsNone(an.check_verb("announce"))
-        self.board["acks"] = [f"acks/b1/{WMFB}"]
+        self.board["acks"] = [f"b1/{WMFB}"]
         self.assertIsNone(an.check_verb("run"))
         self.board = board(
             item("b2", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30), age=dt.timedelta(hours=1))
@@ -234,9 +242,36 @@ class TestBlocking(Base):
         self.as_project(WMFB, "world-model FB")
         self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
         an.ack(argparse.Namespace(id="b1"))
-        changes, message = self.commits[-1]
-        self.assertEqual(list(changes), [f"acks/b1/{WMFB}"])
-        self.assertEqual(message, "ack b1 by world-model FB")
+        record, subject = self.mail[-1]
+        self.assertEqual((record["kind"], record["item"], record["by"]), ("ack", "b1", WMFB))
+        self.assertEqual(subject, "ack b1 by world-model FB")
+
+
+class TestBoard(unittest.TestCase):
+    def test_build_from_mail_records(self) -> None:
+        recs = [
+            {"kind": "project", "id": WMFB, "name": "SuperMimic", "created": "2026-12-01T00:00:00Z"},
+            {"kind": "project", "id": WMFB, "name": "world-model FB", "created": "2026-12-11T00:00:00Z"},
+            {"kind": "item", "id": "a1", "created": "2026-12-11T01:00:00Z"},
+            {"kind": "ack", "item": "a1", "by": BFM, "created": "2026-12-11T02:00:00Z"},
+            None,
+        ]
+        b = an.build(recs)
+        self.assertEqual(b["projects"][WMFB]["name"], "world-model FB")
+        self.assertEqual(list(b["items"]), ["a1"])
+        self.assertEqual(b["acks"], [f"a1/{BFM}"])
+
+    def test_record_round_trips_through_the_header(self) -> None:
+        rec = {"kind": "item", "id": "a1", "text": "héllo"}
+        raw = __import__("base64").urlsafe_b64encode(json.dumps(rec).encode()).decode().rstrip("=")
+        msg = {
+            "threadId": "t1",
+            "payload": {"headers": [{"name": an.HEADER, "value": raw}, {"name": "Subject", "value": "s"}]},
+        }
+        with mock.patch.object(an, "gmail", return_value=msg):
+            self.assertEqual(an._record("m1"), {**rec, "_mid": "m1", "_thread": "t1", "_subject": "s"})
+        with mock.patch.object(an, "gmail", return_value={"payload": {"headers": []}}):
+            self.assertIsNone(an._record("m2"))
 
 
 class TestInstallHook(Base):

@@ -1,8 +1,8 @@
 """`pls announce`: announcements between claude.ai projects, delivered into their threads by a Claude Code hook.
 
-Each announcement is a JSON file on the data-only `announcements` branch of a private repo, written through the
-GitHub API with `gh`. Standard library only, so cloud threads send and receive without the ilab venv
-(`python3 -m hcrl_cli.announce` with `src/` on PYTHONPATH).
+Announcements, acks and project names are emails in a dedicated Gmail inbox, sent and read through the Gmail API
+(reachable from cloud threads, unlike mail ports), so the inbox is also the readable board. Standard library only:
+cloud threads run it without the ilab venv (`python3 -m hcrl_cli.announce` with `src/` on PYTHONPATH).
 """
 
 from __future__ import annotations
@@ -11,23 +11,34 @@ import argparse
 import base64
 import datetime as dt
 import difflib
+import http.server
 import json
 import os
 import re
 import secrets
 import shlex
-import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-REPO = "hcrl-isaac/hcrl_isaaclab"
-BRANCH = "announcements"
-BOARD_URL = f"https://github.com/{REPO}/commits/{BRANCH}"
+GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+SCOPE = "https://www.googleapis.com/auth/gmail.modify"  # send, read, and archive expired items
+BOARD_URL = "https://mail.google.com"
+CRED_FILE = Path.home() / ".config" / "pls-announce" / "gmail.json"
+CRED_ENV = ("PLS_ANNOUNCE_GMAIL_CLIENT_ID", "PLS_ANNOUNCE_GMAIL_CLIENT_SECRET", "PLS_ANNOUNCE_GMAIL_REFRESH_TOKEN")
 CACHE = Path(os.environ.get("PLS_ANNOUNCE_CACHE", Path.home() / ".cache" / "pls-announce"))
-REFRESH_S = 60  # a thread's hook reaches GitHub at most once a minute
-GH_TIMEOUT_S = 8
+HEADER = "X-Pls-Announce"
+SUBJECT_TAG = "[pls]"
+REFRESH_S = 60  # a thread's hook reaches Gmail at most once a minute
+HTTP_TIMEOUT_S = 8
 DEFAULT_EXPIRES, MAX_EXPIRES = dt.timedelta(days=1), dt.timedelta(days=14)
 MAX_BLOCK = dt.timedelta(hours=1)
 MIN_WHY = 20  # characters: a --why must name what breaks or is wasted
@@ -93,59 +104,7 @@ def name_of(pid: str, projects: dict[str, dict]) -> str:
     return ALL if pid == ALL else projects.get(pid, {}).get("name") or pid
 
 
-# ---- GitHub through gh
-
-
-def gh(path: str, method: str = "GET", body: dict | None = None) -> dict | list:
-    """One `gh api` call; raises AnnounceError with gh's message on failure."""
-    cmd = ["gh", "api", "-X", method, path, "-H", "Accept: application/vnd.github+json"]
-    if body is not None:
-        cmd += ["--input", "-"]
-    try:
-        r = subprocess.run(
-            cmd,
-            input=json.dumps(body) if body is not None else None,
-            capture_output=True,
-            text=True,
-            timeout=GH_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise AnnounceError(f"[announce] gh api {path}: {e}") from e
-    if r.returncode != 0:
-        raise AnnounceError(f"[announce] gh api {method} {path}: {(r.stderr or r.stdout).strip()}")
-    return json.loads(r.stdout) if r.stdout.strip() else {}
-
-
-def head_sha() -> str:
-    return gh(f"repos/{REPO}/git/ref/heads/{BRANCH}")["object"]["sha"]
-
-
-def read_blob(sha: str) -> str:
-    return base64.b64decode(gh(f"repos/{REPO}/git/blobs/{sha}")["content"]).decode()
-
-
-def commit(changes: dict[str, str | None], message: str, tries: int = 4) -> str:
-    """Write `changes` (path -> text, or None to delete) as one commit on the branch; retries a lost race."""
-    for attempt in range(tries):
-        parent = head_sha()
-        base_tree = gh(f"repos/{REPO}/git/commits/{parent}")["tree"]["sha"]
-        entries = [
-            {"path": p, "mode": "100644", "type": "blob", **({"content": c} if c is not None else {"sha": None})}
-            for p, c in changes.items()
-        ]
-        tree = gh(f"repos/{REPO}/git/trees", "POST", {"base_tree": base_tree, "tree": entries})["sha"]
-        new = gh(f"repos/{REPO}/git/commits", "POST", {"message": message, "tree": tree, "parents": [parent]})["sha"]
-        try:
-            gh(f"repos/{REPO}/git/refs/heads/{BRANCH}", "PATCH", {"sha": new, "force": False})
-            return new
-        except AnnounceError:
-            if attempt == tries - 1:
-                raise
-            time.sleep(0.5 * (attempt + 1))  # another writer moved the branch: rebuild on its head
-    raise AssertionError("unreachable")
-
-
-# ---- the board: the branch's state, cached per machine
+# ---- files
 
 
 def _read_json(path: Path, default: object) -> Any:
@@ -155,39 +114,159 @@ def _read_json(path: Path, default: object) -> Any:
         return default
 
 
-def _write_json(path: Path, value: object) -> None:
+def _write_json(path: Path, value: object, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(value, indent=1))
+    if mode is not None:
+        tmp.chmod(mode)
     tmp.replace(path)
 
 
+def _log(msg: str) -> None:
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        with open(CACHE / "hook.log", "a") as f:
+            f.write(f"{stamp(now())} {msg}\n")
+    except OSError:
+        pass
+
+
+# ---- Gmail
+
+
+def credentials() -> dict[str, str]:
+    """Client id, secret and refresh token: from the PLS_ANNOUNCE_GMAIL_* secrets, else `pls announce auth`'s file."""
+    if all(os.environ.get(k) for k in CRED_ENV):
+        return dict(zip(("client_id", "client_secret", "refresh_token"), (os.environ[k] for k in CRED_ENV)))
+    creds = _read_json(CRED_FILE, None)
+    if not creds:
+        raise AnnounceError(
+            "[announce] no Gmail credentials: set the PLS_ANNOUNCE_GMAIL_* secrets, or run pls announce auth"
+        )
+    return creds
+
+
+def _http(url: str, method: str = "GET", body: dict | None = None, form: dict | None = None, token: str = "") -> dict:
+    data, headers = None, {}
+    if body is not None:
+        data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+    elif form is not None:
+        data, headers["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        raise AnnounceError(f"[announce] {method} {url.split('?')[0]}: HTTP {e.code} {e.read()[:300]!r}") from e
+    except (OSError, ValueError) as e:
+        raise AnnounceError(f"[announce] {method} {url.split('?')[0]}: {e}") from e
+    return json.loads(raw) if raw.strip() else {}
+
+
+def access_token() -> str:
+    """A Gmail access token, refreshed when the cached one has under five minutes left."""
+    path = CACHE / "token.json"
+    cached = _read_json(path, {})
+    if cached.get("expires", 0) - time.time() > 300:
+        return cached["token"]
+    c = credentials()
+    form = {k: c[k] for k in ("client_id", "client_secret", "refresh_token")} | {"grant_type": "refresh_token"}
+    r = _http(TOKEN_URL, "POST", form=form)
+    _write_json(path, {"token": r["access_token"], "expires": time.time() + r.get("expires_in", 3600)}, mode=0o600)
+    return r["access_token"]
+
+
+def gmail(path: str, method: str = "GET", body: dict | None = None, **params: Any) -> dict:
+    query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
+    return _http(f"{GMAIL}/{path}{query}", method, body=body, token=access_token())
+
+
+def post(record: dict, subject: str, text: str, thread: str | None = None, inbox: bool = True) -> str:
+    """Email `record` (in a header) to the board inbox; `inbox=False` files it away at once (acks, names)."""
+    me = _read_json(CACHE / "address.json", None) or gmail("profile")["emailAddress"]
+    _write_json(CACHE / "address.json", me)
+    msg = EmailMessage()
+    msg["From"] = msg["To"] = me
+    msg["Subject"] = f"{SUBJECT_TAG} {subject}"
+    msg[HEADER] = base64.urlsafe_b64encode(json.dumps(record).encode()).decode()
+    msg.set_content(text)
+    body = {"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}
+    if thread:
+        body["threadId"] = thread
+    sent = gmail("messages/send", "POST", body)
+    if not inbox:
+        gmail(f"messages/{sent['id']}/modify", "POST", {"removeLabelIds": ["INBOX", "UNREAD"]})
+    return sent["id"]
+
+
+def archive(message_ids: list[str]) -> None:
+    """Take expired items out of the inbox, so the inbox shows what is live; the mail itself stays."""
+    if message_ids:
+        gmail("messages/batchModify", "POST", {"ids": message_ids, "removeLabelIds": ["INBOX"]})
+
+
+def _list_ids(q: str, limit: int = 500) -> list[str]:
+    ids, page = [], None
+    while len(ids) < limit:
+        r = gmail("messages", q=q, maxResults=min(100, limit - len(ids)), **({"pageToken": page} if page else {}))
+        ids += [m["id"] for m in r.get("messages", [])]
+        if not (page := r.get("nextPageToken")):
+            break
+    return ids
+
+
+def _record(mid: str) -> dict | None:
+    m = gmail(f"messages/{mid}", format="metadata", metadataHeaders=[HEADER, "Subject"])
+    headers = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
+    raw = headers.get(HEADER.lower())
+    if not raw:
+        return None  # a stray mail, not ours
+    try:
+        rec = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    except ValueError:
+        return None
+    rec.update(_mid=mid, _thread=m.get("threadId"), _subject=headers.get("subject", ""))
+    return rec
+
+
+# ---- the board: the inbox's records, cached per machine
+
+
 def load_board(max_age: float = REFRESH_S) -> dict:
-    """The branch's items, acks and projects, fetched again only when the cache is older than `max_age` seconds."""
+    """Items, acks and project names, read from Gmail again only when the cache is older than `max_age` seconds."""
     path = CACHE / "board.json"
-    board = _read_json(path, {"fetched": 0, "head": "", "items": {}, "acks": [], "projects": {}, "blobs": {}})
+    board = _read_json(path, {"fetched": 0, "records": {}, "items": {}, "acks": [], "projects": {}})
     if time.time() - board["fetched"] < max_age:
         return board
     board["fetched"] = time.time()  # a failed fetch also waits out the interval, so an outage costs one try a minute
     _write_json(path, board)
-    head = head_sha()
-    if head != board["head"]:
-        tree = gh(f"repos/{REPO}/git/trees/{head}?recursive=1")["tree"]
-        blobs = {e["path"]: e["sha"] for e in tree if e["type"] == "blob"}
-        items = {}
-        for p, sha in blobs.items():
-            if p.startswith("items/") and p.endswith(".json"):  # items never change, so a known blob is reused
-                iid = p.removeprefix("items/").removesuffix(".json")
-                items[iid] = board["items"][iid] if board["blobs"].get(p) == sha else json.loads(read_blob(sha))
-        if blobs.get("projects.json") and blobs["projects.json"] != board["blobs"].get("projects.json"):
-            board["projects"] = json.loads(read_blob(blobs["projects.json"]))
-        board.update(head=head, items=items, blobs=blobs, acks=[p for p in blobs if p.startswith("acks/")])
+    q = f'subject:"{SUBJECT_TAG}"'
+    ids = set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d")) | set(_list_ids(f'{q} subject:"project"', 200))
+    records = {mid: board["records"][mid] if mid in board["records"] else _record(mid) for mid in ids}
+    board["records"] = records  # mail never changes, so each message is fetched once
+    board.update(build(records.values()))
     _write_json(path, board)
     return board
 
 
+def build(records: Any) -> dict:
+    """Items by id, ack keys (`<item>/<project>`) and the latest name per project, from mail records."""
+    items, acks, projects = {}, [], {}
+    for r in sorted((r for r in records if r), key=lambda r: r.get("created", "")):
+        if r.get("kind") == "item":
+            items[r["id"]] = r
+        elif r.get("kind") == "ack":
+            acks.append(f"{r['item']}/{r['by']}")
+        elif r.get("kind") == "project":
+            projects[r["id"]] = {"name": r["name"], "updated": r["created"]}
+    return {"items": items, "acks": acks, "projects": projects}
+
+
 def acked(board: dict, iid: str, pid: str) -> bool:
-    return f"acks/{iid}/{pid}" in board["acks"]
+    return f"{iid}/{pid}" in board["acks"]
 
 
 def live(item: dict, at: dt.datetime | None = None) -> bool:
@@ -202,13 +281,6 @@ def for_project(board: dict, pid: str | None) -> list[dict]:
         if live(it) and it["from"] != pid and (ALL in it["to"] or (pid is not None and pid in it["to"]))
     ]
     return sorted(out, key=lambda it: it["created"])
-
-
-def expired_changes(board: dict) -> dict[str, None]:
-    """Deletions for every expired item and its acks."""
-    gone = {iid for iid, it in board["items"].items() if not live(it)}
-    paths = [f"items/{iid}.json" for iid in gone] + [a for a in board["acks"] if a.split("/")[1] in gone]
-    return dict.fromkeys(paths)
 
 
 def blocking(board: dict, pid: str | None, verb: str) -> dict | None:
@@ -236,8 +308,7 @@ def identity() -> tuple[str | None, str | None]:
         if PROJECT_ID.fullmatch(env):
             return env, None
         board = _safe_board()
-        pid = resolve(env, board["projects"]) if board else None
-        return pid, env
+        return (resolve(env, board["projects"]) if board else None), env
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     state = _read_json(session_file(sid), {}) if sid else {}
     return state.get("project"), state.get("name")
@@ -265,19 +336,10 @@ def _safe_board(max_age: float = REFRESH_S) -> dict | None:
         return None
 
 
-def _log(msg: str) -> None:
-    try:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        with open(CACHE / "hook.log", "a") as f:
-            f.write(f"{stamp(now())} {msg}\n")
-    except OSError:
-        pass
-
-
 # ---- rendering
 
 
-def render(it: dict, projects: dict[str, dict], pid: str | None) -> str:
+def render(it: dict, projects: dict[str, dict]) -> str:
     head = f"[announcement {it['id']} from {name_of(it['from'], projects)}"
     if it.get("urgent"):
         head += f", URGENT: {it['why']}"
@@ -285,19 +347,19 @@ def render(it: dict, projects: dict[str, dict], pid: str | None) -> str:
     if it.get("block_until") and parse_stamp(it["block_until"]) > now():
         verbs = ", ".join(f"pls {v}" for v in it["block"])
         lines.append(f"Blocks {verbs} until {it['block_until']} unless your project acks it.")
-    if it.get("urgent") or it.get("block"):
+    if it.get("urgent"):
         lines.append(f"Ack once your project has acted on it: pls announce ack {it['id']}")
     return "\n".join(lines)
 
 
-def deliver(items: list[dict], projects: dict[str, dict], pid: str | None) -> str:
+def deliver(items: list[dict], projects: dict[str, dict]) -> str:
     if not items:
         return ""
     head = (
         f"Cross-project announcement{'s' if len(items) > 1 else ''} (pls announce; shown once per thread). "
         "Act on it if it affects your work, and tell the person if it changes what they asked for."
     )
-    return head + "\n\n" + "\n\n".join(render(it, projects, pid) for it in items)
+    return head + "\n\n" + "\n\n".join(render(it, projects) for it in items)
 
 
 # ---- the hook
@@ -306,37 +368,33 @@ def deliver(items: list[dict], projects: dict[str, dict], pid: str | None) -> st
 def hook(event: dict) -> dict | None:
     """Claude Code hook: learn the thread's project from its wakes, then hand it any announcement it hasn't seen."""
     name = event.get("hook_event_name")
-    sid = event.get("session_id") or "unknown"
-    sfile = session_file(sid)
+    if name not in ("UserPromptSubmit", "PostToolUse"):
+        return None
+    sfile = session_file(event.get("session_id") or "unknown")
     state = _read_json(sfile, {"project": None, "name": None, "seen": []})
-    urgent_only = name == "PostToolUse"
     if name == "UserPromptSubmit":
         prompt = event.get("prompt", "")
         pid, current = learn_identity(prompt)
         if pid:
-            state["project"] = pid
-            state["name"] = current or state.get("name") or context_name(prompt)
+            state.update(project=pid, name=current or state.get("name") or context_name(prompt))
             _write_json(sfile, state)
             _register(pid, current, context_name(prompt))
-    elif name != "PostToolUse":
-        return None
     board = _safe_board()
     if board is None:
         return None
     _cleanup(board)
     fresh = [it for it in for_project(board, state["project"]) if it["id"] not in state["seen"]]
-    if urgent_only:
+    if name == "PostToolUse":  # mid-turn only urgent items interrupt; the rest wait for the next turn
         fresh = [it for it in fresh if it.get("urgent")]
     if not fresh:
         return None
     state["seen"] = [*state["seen"], *(it["id"] for it in fresh)][-500:]
     _write_json(sfile, state)
-    text = deliver(fresh, board["projects"], state["project"])
-    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": deliver(fresh, board["projects"])}}
 
 
 def _register(pid: str, current: str | None, start_name: str | None) -> None:
-    """Record a project's name in projects.json: a wake's current name always, a thread-start name only if new."""
+    """Record a project's name: a wake's current name always, a thread-start name only for an unknown project."""
     board = _safe_board()
     if board is None:
         return
@@ -344,25 +402,28 @@ def _register(pid: str, current: str | None, start_name: str | None) -> None:
     name = current if current else (None if known else start_name)
     if not name or name == known:
         return
-    projects = {**board["projects"], pid: {"name": name, "updated": stamp(now())}}
     what = f"rename {known} -> {name}" if known else f"register {name}"
     try:
-        commit({"projects.json": json.dumps(projects, indent=1, sort_keys=True) + "\n"}, f"{what} ({pid})")
+        post({"kind": "project", "id": pid, "name": name, "created": stamp(now())}, f"project {what}", pid, inbox=False)
         load_board(max_age=0)
     except AnnounceError as e:
         _log(str(e))
 
 
 def _cleanup(board: dict) -> None:
-    """Delete expired items, at most once an hour per machine, so cleanup needs no scheduled job."""
+    """Archive expired items still in the inbox, at most once an hour per machine; no scheduled job needed."""
     stamp_file = CACHE / "cleanup.stamp"
-    gone = expired_changes(board)
+    gone = [it["_mid"] for it in board["items"].values() if not live(it) and not it.get("_archived")]
     if not gone or time.time() - _read_json(stamp_file, 0) < 3600:
         return
     _write_json(stamp_file, time.time())
     try:
-        n = sum(p.startswith("items/") for p in gone)
-        commit(gone, f"cleanup: {n} expired announcement{'s' if n != 1 else ''}")
+        archive(gone)
+        for it in board["items"].values():
+            if it["_mid"] in gone:
+                it["_archived"] = True
+                board["records"][it["_mid"]]["_archived"] = True
+        _write_json(CACHE / "board.json", board)
     except AnnounceError as e:
         _log(str(e))
 
@@ -371,12 +432,11 @@ def _cleanup(board: dict) -> None:
 
 
 def send(args: argparse.Namespace) -> None:
-    pid, my_name = identity()
-    if args.from_:
-        pid, my_name = None, args.from_
     board = load_board(max_age=0)
     if args.from_:
-        pid = resolve(args.from_, board["projects"])
+        pid, my_name = resolve(args.from_, board["projects"]), args.from_
+    else:
+        pid, my_name = identity()
     if not pid:
         raise AnnounceError(
             "[announce] can't tell which project this is: run it from a project thread, or set PLS_PROJECT or --from"
@@ -409,9 +469,9 @@ def send(args: argparse.Namespace) -> None:
     elif args.block_for:
         raise AnnounceError("[announce] --block-for goes with --block")
     created = now()
-    iid = secrets.token_hex(3)
     item = {
-        "id": iid,
+        "kind": "item",
+        "id": secrets.token_hex(3),
         "from": pid,
         "to": to,
         "urgent": urgent,
@@ -422,28 +482,31 @@ def send(args: argparse.Namespace) -> None:
         "expires": stamp(created + expires),
         "text": args.text.strip(),
     }
-    first = item["text"].splitlines()[0][:72]
     who = ", ".join(name_of(t, board["projects"]) for t in to)
     tag = "[blocking] " if block else "[urgent] " if urgent else ""
-    changes: dict[str, str | None] = {f"items/{iid}.json": json.dumps(item, indent=1) + "\n", **expired_changes(board)}
-    commit(changes, f"{tag}{name_of(pid, board['projects']) if my_name is None else my_name} -> {who}: {first}")
-    print(f"[announce] sent {iid} to {who}; board: {BOARD_URL}")
+    sender = my_name or name_of(pid, board["projects"])
+    first = item["text"].splitlines()[0][:72]
+    body = item["text"] + (f"\n\nWhy urgent: {item['why']}" if urgent else "")
+    if block:
+        body += f"\nBlocks pls {', '.join(block)} for {who} until {block_until} or their ack."
+    post(item, f"{tag}{sender} -> {who}: {first}", body + f"\n\nid {item['id']}, expires {item['expires']}")
+    print(f"[announce] sent {item['id']} to {who}")
 
 
 def ack(args: argparse.Namespace) -> None:
     pid, my_name = identity()
-    board = load_board(max_age=0)
     if not pid:
         raise AnnounceError("[announce] can't tell which project this is: set PLS_PROJECT")
+    board = load_board(max_age=0)
     item = board["items"].get(args.id)
-    if item is None:
+    if item is None or not live(item):
         raise AnnounceError(f"[announce] no live announcement {args.id}")
-    if acked(board, args.id, pid):
-        print(f"[announce] {args.id} is already acked by {name_of(pid, board['projects'])}")
-        return
     me = my_name or name_of(pid, board["projects"])
-    body = json.dumps({"by": me, "at": stamp(now())}) + "\n"
-    commit({f"acks/{args.id}/{pid}": body}, f"ack {args.id} by {me}")
+    if acked(board, args.id, pid):
+        print(f"[announce] {args.id} is already acked by {me}")
+        return
+    record = {"kind": "ack", "item": args.id, "by": pid, "created": stamp(now())}
+    post(record, f"ack {args.id} by {me}", f"{me} acknowledged {args.id}.", thread=item.get("_thread"))
     print(f"[announce] acked {args.id}")
 
 
@@ -453,21 +516,25 @@ def show(args: argparse.Namespace) -> None:
     items = sorted(board["items"].values(), key=lambda it: it["created"]) if args.all else for_project(board, pid)
     if not items:
         print("[announce] no live announcements" + ("" if args.all else " for this project"))
-    for it in items:
+    for it in items if args.all else [it for it in items if live(it)]:
         to = ", ".join(name_of(t, board["projects"]) for t in it["to"])
         done = " (acked)" if pid and acked(board, it["id"], pid) else ""
-        print(f"{it['created']} to {to}{done}\n{render(it, board['projects'], pid)}\n")
+        print(f"{it['created']} to {to}{done}\n{render(it, board['projects'])}\n")
 
 
 def log(args: argparse.Namespace) -> None:
-    commits = gh(f"repos/{REPO}/commits?sha={BRANCH}&per_page={args.n}")
-    for c in commits:
-        msg = c["commit"]["message"].splitlines()[0]
-        if args.urgent and not msg.startswith(("[urgent]", "[blocking]")):
+    board = load_board(max_age=0)
+    recs = sorted((r for r in board["records"].values() if r), key=lambda r: r.get("created", ""), reverse=True)
+    shown = 0
+    for r in recs:
+        subject = r.get("_subject", "").removeprefix(SUBJECT_TAG).strip()
+        if args.urgent and not subject.startswith(("[urgent]", "[blocking]")):
             continue
-        if args.project and norm(args.project) not in norm(msg):
+        if args.project and norm(args.project) not in norm(subject):
             continue
-        print(f"{c['commit']['committer']['date']}  {msg}")
+        print(f"{r.get('created', '?')}  {subject}")
+        if (shown := shown + 1) >= args.n:
+            break
     print(f"\nboard: {BOARD_URL}")
 
 
@@ -496,20 +563,71 @@ def install_hook(args: argparse.Namespace) -> None:
     print(f"[announce] delivery hook installed in {path}")
 
 
+def auth(args: argparse.Namespace) -> None:
+    """One-time sign-in to the board's Gmail account on a machine with a browser; saves the refresh token."""
+    state = secrets.token_urlsafe(16)
+    got: dict[str, str] = {}
+
+    class Catch(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the stdlib's handler name
+            got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"pls announce: signed in, you can close this tab.")
+
+        def log_message(self, *a: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Catch)
+    redirect = f"http://127.0.0.1:{server.server_port}"
+    url = (
+        AUTH_URL
+        + "?"
+        + urllib.parse.urlencode({
+            "client_id": args.client_id,
+            "redirect_uri": redirect,
+            "response_type": "code",
+            "scope": SCOPE,
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": state,
+        })
+    )
+    print(f"[announce] sign in as the board's Gmail account:\n{url}")
+    webbrowser.open(url)
+    while "code" not in got and "error" not in got:
+        server.handle_request()
+    if got.get("state") != state or "code" not in got:
+        raise AnnounceError(f"[announce] sign-in failed: {got.get('error', 'state mismatch')}")
+    form = {
+        "code": got["code"],
+        "client_id": args.client_id,
+        "client_secret": args.client_secret,
+        "redirect_uri": redirect,
+        "grant_type": "authorization_code",
+    }
+    r = _http(TOKEN_URL, "POST", form=form)
+    if "refresh_token" not in r:
+        raise AnnounceError("[announce] Google returned no refresh token; remove the app's access and sign in again")
+    creds = {"client_id": args.client_id, "client_secret": args.client_secret, "refresh_token": r["refresh_token"]}
+    _write_json(CRED_FILE, creds, mode=0o600)
+    print(f"[announce] saved {CRED_FILE}. For cloud threads, add these three secrets to the cloud environment:")
+    for k, v in zip(CRED_ENV, creds.values()):
+        print(f"  {k}={v}")
+
+
 def check_verb(verb: str) -> str | None:
     """The refusal for `pls <verb>` while an announcement blocks it for this project, else None."""
     try:
         pid, _ = identity()
     except AnnounceError:
         return None
-    if pid is None:
-        return None
-    board = _safe_board()
+    board = _safe_board() if pid else None
     it = blocking(board, pid, verb) if board else None
     if it is None:
         return None
     return f"[pls] pls {verb} is blocked by an announcement until {it['block_until']}:\n\n" + render(
-        it, board["projects"], pid
+        it, board["projects"]
     )
 
 
@@ -519,9 +637,11 @@ def _fmt(t: dt.timedelta) -> str:
 
 USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--block VERBS --block-for 1h] [--expires 1d] TEXT
        pls announce ack ID            acknowledge an announcement for your project (lifts any block on it)
-       pls announce list [--all]      live announcements for your project (--all: every project's)
-       pls announce log [-n N] [--project NAME] [--urgent]   the board: every send and ack, newest first
+       pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
+       pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
+       pls announce auth --client-id ID --client-secret S   one-time Gmail sign-in (a machine with a browser)
+       pls announce install-hook [--settings PATH]          add the delivery hook to Claude Code's settings
 
 Urgent means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads is
 changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal."""
@@ -541,6 +661,27 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def _subparser(verb: str) -> argparse.ArgumentParser:
+    sp = argparse.ArgumentParser(prog=f"pls announce {verb}")
+    if verb == "ack":
+        sp.add_argument("id")
+    elif verb == "list":
+        sp.add_argument("--all", action="store_true")
+    elif verb == "log":
+        sp.add_argument("-n", type=int, default=30)
+        sp.add_argument("--project")
+        sp.add_argument("--urgent", action="store_true")
+    elif verb == "install-hook":
+        sp.add_argument("--settings", default="~/.claude/settings.json")
+    elif verb == "auth":
+        sp.add_argument("--client-id", required=True)
+        sp.add_argument("--client-secret", required=True)
+    return sp
+
+
+SUBCOMMANDS = {"ack": ack, "list": show, "log": log, "projects": projects, "install-hook": install_hook, "auth": auth}
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["hook"]:
@@ -552,21 +693,9 @@ def main(argv: list[str] | None = None) -> None:
         if out:
             print(json.dumps(out))
         return
-    sub = {"ack": ack, "list": show, "log": log, "projects": projects, "install-hook": install_hook}
     try:
-        if argv[:1] and argv[0] in sub:
-            sp = argparse.ArgumentParser(prog=f"pls announce {argv[0]}")
-            if argv[0] == "ack":
-                sp.add_argument("id")
-            elif argv[0] == "list":
-                sp.add_argument("--all", action="store_true")
-            elif argv[0] == "log":
-                sp.add_argument("-n", type=int, default=30)
-                sp.add_argument("--project")
-                sp.add_argument("--urgent", action="store_true")
-            elif argv[0] == "install-hook":
-                sp.add_argument("--settings", default="~/.claude/settings.json")
-            sub[argv[0]](sp.parse_args(argv[1:]))
+        if argv[:1] and argv[0] in SUBCOMMANDS:
+            SUBCOMMANDS[argv[0]](_subparser(argv[0]).parse_args(argv[1:]))
             return
         args = parser().parse_args(argv)
         if args.help or not argv:
