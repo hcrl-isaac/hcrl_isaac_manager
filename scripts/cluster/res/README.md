@@ -234,6 +234,10 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   exists before it starts exits 130 without launching. Each new SLURM stage prunes earlier ones: credentials of
   runs that never started after 30 min, and stages and work dirs older than 7 days whose run is not alive;
   `res-eval` code trees unused for 14 days (reuse counts) that no running step marks are removed when one is staged.
+- A SLURM login's SSH master takes few sessions at once (sshd's `MaxSessions`, often 10), so at most 4 launches use
+  it together (`launch_slots = N` under `[compute.<profile>]` in `compute.local.toml` changes that), and an attached
+  run keeps its slot while it runs. A `--jobs` batch with `--detach` starts each SLURM job detached and reads its log
+  every 10 s, so its running jobs hold no slot and the batch can keep every leased card busy.
 - From a manager worktree, `res`, `pls stage`, `pls shell` and `pls run --on <cluster>` use the main checkout's cluster profiles (a
   worktree has none of its own); `pls res hold`/`drop`, `pls disconnect` and `pls jobs ... kill` refuse there, since they change the shared sentinel
   state.

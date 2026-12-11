@@ -2,7 +2,8 @@
 
 Each job is a normal card run on one of the leases (code shipped, checkpoints fetched, the lease left held), so a
 batch behaves exactly like the runs it replaces. Results land in DIR as ``<id>.log`` and ``<id>.status``; a rerun
-with the same DIR skips the jobs whose status is ``ok``.
+with the same DIR skips the jobs whose status is ``ok``. With ``--detach``, each SLURM job starts detached and is
+followed by polling its log, so running jobs hold none of the login's few SSH sessions.
 """
 
 from __future__ import annotations
@@ -122,7 +123,15 @@ def _mark_leases(leases: list[str], pid: int) -> None:
         print(f"[res] batch: could not clear its mark on the leases: {exc}", file=sys.stderr)
 
 
-def run_batch(argv: list[str], leases: list[str], jobs_file: str, out_dir: str, script: str, common: list[str]) -> int:
+def run_batch(
+    argv: list[str],
+    leases: list[str],
+    jobs_file: str,
+    out_dir: str,
+    script: str,
+    common: list[str],
+    detach: bool = False,
+) -> int:
     """Run every job not yet ``ok`` in ``out_dir``, one worker per lease taking the next job when it is free.
 
     Args:
@@ -132,6 +141,8 @@ def run_batch(argv: list[str], leases: list[str], jobs_file: str, out_dir: str, 
         out_dir: Where each job's ``<id>.log`` and ``<id>.status`` go.
         script: The script (or command, with ``--cmd``) every job runs.
         common: Arguments every job's script gets before the job's own.
+        detach: Start each SLURM job detached and follow it by polling (``--poll``), so a running job holds no
+            SSH session on the login; box jobs run attached either way.
 
     Returns:
         0 if every job ended ``ok``, else 1.
@@ -150,7 +161,7 @@ def run_batch(argv: list[str], leases: list[str], jobs_file: str, out_dir: str, 
     pending: queue.Queue[Job] = queue.Queue()
     for job in todo:
         pending.put(job)
-    shared = shared_options(argv)
+    shared = shared_options(argv) + (["--poll"] if detach else [])
     lock, procs, stopping = threading.Lock(), {}, threading.Event()
     counts = {"ok": 0, "failed": 0}
 

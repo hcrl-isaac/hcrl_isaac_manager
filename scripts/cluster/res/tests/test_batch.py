@@ -118,6 +118,16 @@ class RunBatchTest(unittest.TestCase):
         self.assertIn("--tag=j2", logged)
         self.assertIn(logged[logged.index("--lease") + 1], ("L1", "L2"))
 
+    def test_a_detached_batch_polls_each_job(self) -> None:
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text(json.dumps({"id": "j1"}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = batch.run_batch(["--holder", "B", "--detach"], ["L1"], str(jobs), str(self.out), "s.py", [], True)
+        self.assertEqual(rc, 0)
+        logged = json.loads((self.out / "j1.log").read_text())
+        self.assertIn("--poll", logged[: logged.index("--")])
+        self.assertNotIn("--detach", logged, "a job itself is never left detached")
+
     def test_a_rerun_runs_only_what_is_not_ok(self) -> None:
         self.assertEqual(self.run_jobs(["j1", "bad1"], ["L1"]), 1)
         self.assertEqual((self.status("j1"), self.status("bad1")), ("ok", "failed rc=1"))
