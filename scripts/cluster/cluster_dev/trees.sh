@@ -84,8 +84,10 @@ _data_rsync() {  # _data_rsync REPO SRC SKIP [RSYNC_OPTS...] : the training file
 }
 
 _untracked() {  # _untracked DIR -> rsync patterns for the files git does not track there: data ships only if committed
+    # DIR must be its own checkout: inside another repo (the manager), every file would read as untracked
+    [ "$(git -C "$1" rev-parse --show-toplevel 2> /dev/null)" = "$(cd "$1" && pwd -P)" ] || return 0
     git -C "$1" ls-files --others -z 2> /dev/null | while IFS= read -r -d '' f; do printf '/%s\n' "$f"; done
-    return 0  # not a checkout: nothing to leave out
+    return 0
 }
 
 _lfs_pointers() {  # _lfs_pointers DIR -> rsync patterns (one per line) for the small files that are Git LFS pointers
