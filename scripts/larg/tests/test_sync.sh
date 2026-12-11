@@ -5,8 +5,8 @@ set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/.local/bin" "$T/local/resources/hcrl_isaaclab" "$T/local/resources/hhlm_tasks" "$T/remote"
-touch "$T/local/resources/hcrl_isaaclab/pyproject.toml" "$T/local/resources/hhlm_tasks/pyproject.toml"
+mkdir -p "$T/bin" "$T/.local/bin" "$T/local/resources/hcrl_isaaclab" "$T/local/resources/fbexplore_tasks" "$T/remote"
+touch "$T/local/resources/hcrl_isaaclab/pyproject.toml" "$T/local/resources/fbexplore_tasks/pyproject.toml"
 cat > "$T/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do
@@ -35,7 +35,7 @@ check() {
 
 venv "$T/remote/ilab" "$T/remote/resources/hcrl_isaaclab/hcrl_isaaclab/__init__.py"
 sync
-check "a venv inside the tree gets the editable installs" "grep -q -- '-e resources/hhlm_tasks' '$T/uv_calls' && grep -q -- '--no-deps' '$T/uv_calls'"
+check "a venv inside the tree gets the editable installs" "grep -q -- '-e resources/fbexplore_tasks' '$T/uv_calls' && grep -q -- '--no-deps' '$T/uv_calls'"
 
 rm -rf "$T/remote/ilab"
 venv "$T/other/ilab" "$T/other/resources/hcrl_isaaclab/hcrl_isaaclab/__init__.py"
@@ -47,7 +47,7 @@ rm "$T/remote/ilab"
 venv "$T/venv" "$T/remote/resources/hcrl_isaaclab/hcrl_isaaclab/__init__.py"
 ln -s "$T/venv" "$T/remote/ilab"
 sync
-check "a linked venv that already serves this tree gets the installs" "grep -q -- '-e resources/hhlm_tasks' '$T/uv_calls'"
+check "a linked venv that already serves this tree gets the installs" "grep -q -- '-e resources/fbexplore_tasks' '$T/uv_calls'"
 
 if [ "$fails" -ne 0 ]; then
     cat "$T/out"

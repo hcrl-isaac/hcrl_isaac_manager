@@ -17,7 +17,7 @@ except ImportError:  # the CI test env is stdlib-only; nothing under test reads 
 import resolve_workspace as rw
 
 DEPS = {
-    "hhlm_tasks": [
+    "fbexplore_tasks": [
         {"name": "hcrl_isaaclab", "ref": "main"},
         {"name": "motion_datasets", "git": "https://example.org/data", "optional": True, "note": "a copy is on box"},
     ]
@@ -26,7 +26,7 @@ DEPS = {
 
 class OptionalDepsTest(unittest.TestCase):
     def _resolve(self) -> dict:
-        manifest = {"always": ["hcrl_isaaclab"], "projects": ["hhlm"], "refs": {}}
+        manifest = {"always": ["hcrl_isaaclab"], "projects": ["fbexplore"], "refs": {}}
         with mock.patch.object(rw, "_read_deps", lambda d: DEPS.get(d.name, [])):
             return rw.resolve(manifest)
 
@@ -42,7 +42,7 @@ class OptionalDepsTest(unittest.TestCase):
             kept = rw.drop_unreachable(resolved, warned)
             again = rw.drop_unreachable(resolved, warned)
         self.assertNotIn("motion_datasets", kept)
-        self.assertEqual(set(kept), {"hcrl_isaaclab", "hhlm_tasks"}, "required repos are never dropped")
+        self.assertEqual(set(kept), {"hcrl_isaaclab", "fbexplore_tasks"}, "required repos are never dropped")
         self.assertEqual(kept, again)
         self.assertEqual(probe.call_count, 1, "only optional deps are probed, once")
         self.assertEqual(
@@ -130,7 +130,7 @@ class OptionalDepsTest(unittest.TestCase):
             self.assertFalse(rw.reachable("https://example.org/data", "main"))
 
 
-CATALOG = {"org": "hcrl-isaac", "always": ["hcrl_isaaclab", "robot_rl"], "available_projects": [{"name": "hhlm"}]}
+CATALOG = {"org": "hcrl-isaac", "always": ["hcrl_isaaclab", "robot_rl"], "available_projects": [{"name": "fbexplore"}]}
 OWN = {"name": "foo", "git": "https://github.com/someone/foo_tasks.git", "ref": "dev"}
 OWN_DEPS = {"foo_tasks": [{"name": "hcrl_isaaclab", "ref": "main"}, {"name": "hcrl_robots", "ref": "main"}]}
 
@@ -188,13 +188,13 @@ class OwnProjectTest(unittest.TestCase):
                 return rw.load_manifest(selection)
 
     def test_an_own_project_skips_the_catalog_check_and_resolves_from_its_url(self) -> None:
-        manifest = self._manifest({"projects": ["hhlm", OWN]})
-        self.assertEqual(manifest["projects"], ["hhlm", "foo"])
+        manifest = self._manifest({"projects": ["fbexplore", OWN]})
+        self.assertEqual(manifest["projects"], ["fbexplore", "foo"])
         with mock.patch.object(rw, "_read_deps", lambda d: OWN_DEPS.get(d.name, [])):
             resolved = rw.resolve(manifest)
         self.assertEqual(resolved["foo_tasks"]["git"], OWN["git"])
         self.assertEqual(resolved["foo_tasks"]["ref"], "dev")
-        self.assertEqual(resolved["hhlm_tasks"]["git"], "git@github.com:hcrl-isaac/hhlm_tasks.git")
+        self.assertEqual(resolved["fbexplore_tasks"]["git"], "git@github.com:hcrl-isaac/fbexplore_tasks.git")
         self.assertEqual(
             resolved["hcrl_robots"]["git"], "git@github.com:hcrl-isaac/hcrl_robots.git", "its deps resolve"
         )

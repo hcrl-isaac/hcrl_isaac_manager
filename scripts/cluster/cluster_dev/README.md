@@ -40,7 +40,7 @@ use `--cmd -- bash -lc 'a; b && c'`.
 ## Code trees (how code reaches a cluster)
 ```bash
 pls stage --on delta                                  # the workspace as on disk (uncommitted work too) -> `default`
-pls stage --on delta push-foot hhlm_tasks=feat/push-foot-contact-penalty hcrl_isaaclab=main robot_rl=main
+pls stage --on delta push-foot fbexplore_tasks=feat/push-foot-contact-penalty hcrl_isaaclab=main robot_rl=main
 pls run --on delta --tree push-foot --holder <you> -- train --task ...   # (--detach as usual)
 pls stage --on delta list                             # list staged trees
 pls stage --on delta rm push-foot-<fp>                # remove one (refused while a job that used it runs)

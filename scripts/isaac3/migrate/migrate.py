@@ -5,7 +5,7 @@ import re
 import sys
 
 R = pathlib.Path(__file__).resolve().parents[3] / "resources"  # manager resources/
-REPOS = ["hcrl_isaaclab", "robot_rl", "hhlm_tasks", "ssti_tasks"]
+REPOS = ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks", "ssti_tasks"]
 RULES = [
     (r"\bAdditiveUniformNoiseCfg\b", "UniformNoiseCfg"),
     (r"\bAdditiveGaussianNoiseCfg\b", "GaussianNoiseCfg"),
