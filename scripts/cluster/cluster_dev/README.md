@@ -112,8 +112,10 @@ The rest comes from `config/<cluster>/.env.cluster`:
 | `LOCAL_ISAACLAB_DIR` | the manager dir | the workspace a bare `stage` ships |
 
 ## Attach mode (auto-detected, no guess)
-On job start the watcher probes `ssh login→node` with `BatchMode=yes` (fails fast instead of
-prompting). If it works passwordlessly → `attach`/`exec` use **direct ssh** (cleanest GPU
+On job start the watcher probes `ssh login→node` over the master with `BatchMode=yes` (fails fast
+instead of prompting). Only `open` (`pls connect`), run at a terminal, ever logs in: every other call goes over the
+master or fails, since a login with no one at the prompt sends an empty 2FA code, and enough failed codes
+can leave the token refusing valid ones too. If it works passwordlessly → `attach`/`exec` use **direct ssh** (cleanest GPU
 access). If not (some sites, e.g. Delta, block this without re-auth) → they use **`srun
 --overlap --jobid`** from the login node (needs no node ssh, no 2nd auth). Force with
 `CLUSTER_ATTACH_MODE=ssh|srun` or `attach --ssh|--srun`.
