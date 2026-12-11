@@ -75,7 +75,8 @@ _push_data() {  # _push_data [SET [keep]] : from the SET's worktree of a data re
 _data_rsync() {  # _data_rsync REPO SRC SKIP [RSYNC_OPTS...] : the training files of SRC onto the cluster's shared copy
     local repo="$1" src="$2" skip="$3"
     shift 3
-    rsync -rlpt "$@" --exclude-from=<(printf '%s' "$skip") --exclude='/worktrees/' \
+    # no -l: a local symlink (an untracked pointer to a path only this machine has) would replace the cluster's own
+    rsync -rpt --no-links "$@" --exclude-from=<(printf '%s' "$skip") --exclude='/worktrees/' \
         --include='*/' --include='*.pt' --include='*.arena.json' --include='*.courts.json' \
         --include='*.manifest.json' --exclude='*' --prune-empty-dirs -e "ssh ${SSH_OPTS[*]}" \
         --rsync-path="mkdir -p $(printf %q "${REMOTE_ISAACLAB_DIR}/resources/${repo}") && rsync" \
