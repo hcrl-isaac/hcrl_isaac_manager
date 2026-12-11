@@ -289,6 +289,12 @@ class TestBoard(unittest.TestCase):
         with mock.patch.object(an, "gmail", return_value={"payload": {"headers": []}}):
             self.assertIsNone(an._record("m2"))
 
+    def test_mail_addresses_carry_each_project(self) -> None:
+        msg = an.compose({}, "s", "b", "board@example.com", (BFM, "manipulation BFM"), ((WMFB, "world-model FB"),))
+        self.assertEqual(msg["From"], f"manipulation BFM <board+{BFM}@example.com>")
+        self.assertEqual(msg["To"], f"world-model FB <board+{WMFB}@example.com>")
+        self.assertEqual(an.compose({}, "s", "b", "board@example.com")["To"], "board@example.com")
+
     def test_a_cold_cache_fills_over_several_calls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
             ids = [f"m{i:03d}" for i in range(an.FETCH_CAP + 5)]

@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from email.message import EmailMessage
+from email.utils import formataddr
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ PROJECT_ID = re.compile(r"\bchan_[A-Za-z0-9]{10,}\b")
 WAKE_TAG = re.compile(r'<project id="(chan_[A-Za-z0-9]+)"(?: name="([^"]*)")?')
 CONTEXT_LINE = re.compile(r'Project: "([^"]*)" \(id: `?(chan_[A-Za-z0-9]+)`?\)')
 ENV_LINE = re.compile(r"\bPLS_PROJECT=(chan_[A-Za-z0-9]+)")  # a Remote Control session's instructions name it this way
+Party = tuple[str, str]  # (project id, name)
 DURATION = re.compile(r"^(\d+)([mhd])$")
 UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 UTC = dt.timezone(dt.timedelta(0))  # not dt.UTC: the hook runs on hcrl2's system Python 3.10
@@ -199,10 +201,31 @@ def gmail(path: str, method: str = "GET", body: dict | None = None, **params: An
     return _http(f"{GMAIL}/{path}{query}", method, body=body, token=access_token())
 
 
-def compose(record: dict, subject: str, text: str, address: str) -> EmailMessage:
-    """The mail for `record`: a readable subject and body, the record itself in numbered headers."""
+def tagged(address: str, pid: str, name: str) -> str:
+    """The board address plus-tagged with a project id and shown under its name, so Gmail can filter by project."""
+    local, _, domain = address.partition("@")
+    return formataddr((name, f"{local}+{pid}@{domain}"))
+
+
+def compose(
+    record: dict, subject: str, text: str, address: str, sender: Party | None = None, to: tuple[Party, ...] = ()
+) -> EmailMessage:
+    """The mail for `record`: a readable subject and body, the record itself in numbered headers.
+
+    Args:
+        record: The item, ack or project record.
+        subject: The subject after the `[pls]` tag.
+        text: The readable body.
+        address: The board inbox; every mail goes from and to it, plus-tagged per project.
+        sender: (project id, name) of the sending project, if known.
+        to: (project id, name) of each receiving project.
+
+    Returns:
+        The mail.
+    """
     msg = EmailMessage()
-    msg["From"] = msg["To"] = address
+    msg["From"] = tagged(address, *sender) if sender else address
+    msg["To"] = ", ".join(tagged(address, *t) for t in to) if to else address
     msg["Subject"] = f"{SUBJECT_TAG} {subject}"
     raw = base64.urlsafe_b64encode(json.dumps(record).encode()).decode()
     for i in range(0, len(raw), HEADER_CHUNK):
@@ -225,7 +248,15 @@ def parse_record(headers: dict[str, str]) -> dict | None:
     return rec if isinstance(rec, dict) else None
 
 
-def post(record: dict, subject: str, text: str, thread: str | None = None, inbox: bool = True) -> str:
+def post(
+    record: dict,
+    subject: str,
+    text: str,
+    thread: str | None = None,
+    inbox: bool = True,
+    sender: Party | None = None,
+    to: tuple[Party, ...] = (),
+) -> str:
     """Email `record` to the board inbox.
 
     Args:
@@ -234,13 +265,15 @@ def post(record: dict, subject: str, text: str, thread: str | None = None, inbox
         text: The readable body.
         thread: Gmail thread to reply in (an ack goes in its item's thread).
         inbox: False files the mail away at once (acks, names), so the inbox holds live items.
+        sender: (project id, name) of the sending project, for the From line.
+        to: (project id, name) of each receiving project, for the To line.
 
     Returns:
         The Gmail message id.
     """
     me = _read_json(CACHE / "address.json", None) or gmail("profile")["emailAddress"]
     _write_json(CACHE / "address.json", me)
-    body = {"raw": base64.urlsafe_b64encode(compose(record, subject, text, me).as_bytes()).decode()}
+    body = {"raw": base64.urlsafe_b64encode(compose(record, subject, text, me, sender, to).as_bytes()).decode()}
     if thread:
         body["threadId"] = thread
     sent = gmail("messages/send", "POST", body)
@@ -491,7 +524,7 @@ def _register(pid: str, current: str | None, start_name: str | None) -> None:
     what = f"rename {known} -> {name}" if known else f"register {name}"
     try:
         rec = {"kind": "project", "id": pid, "name": name, "created": stamp(now())}
-        rec["_mid"] = post(rec, f"project {what}", pid, inbox=False)
+        rec["_mid"] = post(rec, f"project {what}", pid, inbox=False, sender=(pid, name))
         board["records"][rec["_mid"]] = rec  # so other threads here don't post it again before search catches up
         board["projects"][pid] = {"name": name, "updated": rec["created"]}
         _write_json(CACHE / "board.json", board)
@@ -581,7 +614,13 @@ def send(args: argparse.Namespace) -> None:
     body = item["text"] + (f"\n\nWhy urgent: {item['why']}" if urgent else "")
     if block:
         body += f"\nBlocks pls {', '.join(block)} for {who} until {block_until} or their ack."
-    post(item, f"{tag}{sender} -> {who}: {first}", body + f"\n\nid {item['id']}, expires {item['expires']}")
+    post(
+        item,
+        f"{tag}{sender} -> {who}: {first}",
+        body + f"\n\nid {item['id']}, expires {item['expires']}",
+        sender=(pid, sender),
+        to=tuple((t, name_of(t, board["projects"])) for t in to),
+    )
     print(f"[announce] sent {item['id']} to {who}")
 
 
@@ -598,7 +637,14 @@ def ack(args: argparse.Namespace) -> None:
         print(f"[announce] {args.id} is already acked by {me}")
         return
     record = {"kind": "ack", "item": args.id, "by": pid, "created": stamp(now())}
-    post(record, f"ack {args.id} by {me}", f"{me} acknowledged {args.id}.", thread=item.get("_thread"))
+    post(
+        record,
+        f"ack {args.id} by {me}",
+        f"{me} acknowledged {args.id}.",
+        thread=item.get("_thread"),
+        sender=(pid, me),
+        to=((item["from"], name_of(item["from"], board["projects"])),),
+    )
     print(f"[announce] acked {args.id}")
 
 
