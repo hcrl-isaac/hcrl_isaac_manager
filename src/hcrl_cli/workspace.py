@@ -245,11 +245,12 @@ A workspace repo's CPU smoke tests (pytest -m "not gpu"; default repo hcrl_isaac
 
 
 def _missing_deps(repo_dir: Path) -> list[str]:
-    """Repos the repo's dependencies.yaml names that are not checked out under resources/."""
+    """Required repos the repo's dependencies.yaml names that are not checked out under resources/."""
     deps_file = repo_dir / "dependencies.yaml"
     if not deps_file.is_file():
         return []
-    names = re.findall(r"^\s*-\s*name:\s*([\w.-]+)", deps_file.read_text(), re.MULTILINE)
+    entries = re.split(r"^\s*-\s*(?=name:)", deps_file.read_text(), flags=re.MULTILINE)[1:]
+    names = [re.match(r"name:\s*([\w.-]+)", e).group(1) for e in entries if not re.search(r"optional:\s*true", e)]
     return [n for n in names if not (ROOT / "resources" / n).is_dir()]
 
 
@@ -279,7 +280,10 @@ def test(repo: str, args: list[str]) -> None:
     if not where.is_dir():
         sys.exit(f"[pls] test: no repo {repo} under resources/ (see `pls test --help`)")
     if missing := _missing_deps(where):
-        print(f"[pls] test: {repo} depends on {', '.join(missing)}, not under resources/; tests that need it fail")
+        print(
+            f"[pls] test: {repo} depends on {', '.join(missing)}, not under resources/; tests that need it fail",
+            file=sys.stderr,
+        )
     os.chdir(where)
     # pls_exit_status keeps pytest's exit status when the repo's conftest has launched Kit (which exits 0)
     plugins = str(Path(__file__).resolve().parent / "pytest_plugins")

@@ -20,7 +20,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from hcrl_cli import cli, infra, launch, workspace
 from hcrl_cli.proc import VENV_PY
 
-cli.CLOUD_MARKER = Path("/nonexistent/CLOUD")  # every test runs as on hcrl2 unless it marks the venv as a cloud one
+cli.CLOUD_MARKER = Path(
+    "/nonexistent/CLOUD"
+)  # every test runs as on a workspace machine unless it marks the venv as a cloud one
 
 
 class HandoffError(Exception):
@@ -655,7 +657,7 @@ class WorkspaceTest(unittest.TestCase):
 
 
 class CloudTest(unittest.TestCase):
-    """A cloud CPU-test venv (scripts/cloud/setup.sh) refuses what needs hcrl2 or its compute."""
+    """A cloud CPU-test venv (scripts/cloud/setup.sh) refuses what needs a workspace machine."""
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
@@ -680,15 +682,21 @@ class CloudTest(unittest.TestCase):
         for argv in (
             ["res", "status"],
             ["stage", "--on", "c"],
-            ["run", "--on", "hcrl2", "--", "train"],
-            ["run", "--batch"],
+            ["new", "x"],
+            ["run", "--on", "h", "--", "train"],
+            ["run", "--on=h"],
+            ["run", "--watch", "j"],
         ):
             with self.subTest(argv=argv):
                 self.assertIn("Remote Control", self._pls(*argv))
         self.assertNotIn("Remote Control", self._pls("res", "status", cloud=False))
 
     def test_tests_and_local_runs_pass_in_the_cloud(self) -> None:
-        for argv in (["test", "robot_rl"], ["run", "--", "tools/x.py", "--on"]):
+        for argv in (
+            ["test", "robot_rl"],
+            ["run", "tools/x.py", "--on", "3"],
+            ["run", "--wt", "s", "--", "x.py", "--on"],
+        ):
             with self.subTest(argv=argv):
                 self.assertNotIn("Remote Control", self._pls(*argv))
 
@@ -696,7 +704,9 @@ class CloudTest(unittest.TestCase):
         repo = self.tmp / "resources" / "demo_tasks"
         repo.mkdir(parents=True)
         (self.tmp / "resources" / "hcrl_robots").mkdir()
-        (repo / "dependencies.yaml").write_text("deps:\n  - name: hcrl_robots\n    ref: main\n  - name: demo_robots\n")
+        (repo / "dependencies.yaml").write_text(
+            "deps:\n  - name: hcrl_robots\n  - name: demo_robots\n    ref: main\n  - name: data\n    optional: true\n"
+        )
         with mock.patch.object(workspace, "ROOT", self.tmp):
             self.assertEqual(workspace._missing_deps(repo), ["demo_robots"])
 

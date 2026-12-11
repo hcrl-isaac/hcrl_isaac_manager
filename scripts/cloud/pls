@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # `pls` for cloud containers: the first call builds the CPU-test ilab venv (scripts/cloud/setup.sh, ~1.5 min), later
-# calls go straight to it. The environment's setup script links this onto PATH, so threads that never test pay nothing.
+# calls go straight to it, so a thread that never runs pls pays nothing.
 manager="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+log=/tmp/pls-cloud-setup.log
 if [ ! -f "$manager/ilab/CLOUD" ]; then
-    echo "[pls] first call in this container: building the CPU-test venv (~1.5 min, log in /tmp/pls-cloud-setup.log)" >&2
-    bash "$manager/scripts/cloud/setup.sh" > /tmp/pls-cloud-setup.log 2>&1 \
-        || { tail -20 /tmp/pls-cloud-setup.log >&2; echo "[pls] cloud setup failed; see the log" >&2; exit 1; }
+    echo "[pls] building the cloud CPU-test venv (~1.5 min, once per container; log: $log)" >&2
+    # one build at a time; a call that waited finds the marker and setup.sh returns at once
+    flock "$manager/.cloud-setup.lock" bash "$manager/scripts/cloud/setup.sh" >> "$log" 2>&1 \
+        || { tail -20 "$log" >&2; echo "[pls] cloud setup failed; see $log" >&2; exit 1; }
 fi
 exec "$manager/ilab/bin/pls" "$@"
