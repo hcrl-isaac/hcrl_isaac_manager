@@ -179,3 +179,16 @@ approves, which machine runs the tests and how it is capped) go in `CLAUDE.local
 - **Closing:** a PR closes only on a maintainer's OK, given the reason. Branches of closed PRs are kept.
 - **Announcing:** a shared-repo PR that changes behavior other projects rely on is announced to them when it opens,
   so they can object before it merges; after a merge, tell only the projects it affects, once.
+
+## Announcements between projects
+
+- `pls announce --to "<project name>" "<text>"` reaches another claude.ai project's threads: a hook hands it to each
+  thread once, at its next turn. `--urgent --why "<what breaks>"` also interrupts threads mid-turn; `--block run,stage
+  --block-for 1h` makes those verbs refuse for that project until it acks or the hour passes. `pls announce --help`.
+- **Urgent** means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads
+  is changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal; don't
+  under-use it either. Ack an urgent item once your project has acted on it (`pls announce ack <id>`).
+- A thread learns its project from its wakes; a Remote Control session can't, so its instructions start with
+  `PLS_PROJECT=<project id>` (the `chan_...` id) to get deliveries and blocks there.
+- Items live in a dedicated Gmail inbox (the readable board, `pls announce log`); a machine needs its credentials
+  (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`) and the hook (`pls announce install-hook`).
