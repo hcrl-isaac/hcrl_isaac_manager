@@ -477,7 +477,7 @@ def parser() -> argparse.ArgumentParser:
     """`pls run --move`'s options."""
     p = argparse.ArgumentParser(prog="pls run --move", description=__doc__.split("\n", 1)[0])
     p.add_argument("--move", required=True, metavar="LEASE", help="the lease the detached train.py run holds")
-    p.add_argument("--holder", required=True, help="your session name (must match the lease)")
+    p.add_argument("--holder", required=True, help="your holder name (must match the lease)")
     p.add_argument(
         "--to",
         required=True,

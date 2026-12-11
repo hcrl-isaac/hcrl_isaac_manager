@@ -2726,9 +2726,9 @@ def parser() -> argparse.ArgumentParser:
     ev.add_argument(
         "--share-mine",
         action="store_true",
-        help="like --share, but only beside your own processes (another of your sessions' runs), never another user's",
+        help="like --share, but only beside your own processes (another of your own runs), never another user's",
     )
-    ev.add_argument("--holder", required=True, help="your session name")
+    ev.add_argument("--holder", required=True, help="your holder name")
     ev.add_argument(
         "--wait",
         nargs="?",
@@ -2858,7 +2858,7 @@ def main(argv: list[str] | None = None) -> None:
             prog="pls run --watch", description="watch detached runs again (after their launching shell ended)"
         )
         wp.add_argument("--watch", nargs="*", default=[], metavar="LEASE", help="leases to watch (default: all yours)")
-        wp.add_argument("--holder", required=True, help="your session name (must match the leases)")
+        wp.add_argument("--holder", required=True, help="your holder name (must match the leases)")
         wa = wp.parse_args(argv)
         pools = res.load_pools()
         with ls.locked_store() as leases:
@@ -2900,7 +2900,7 @@ def main(argv: list[str] | None = None) -> None:
             help="the lease the detached run holds; bare --stop with --stage and --on stops a run no lease records",
         )
         sp.add_argument("--on", default="", help="with a bare --stop: the SLURM cluster or ssh box the stage is on")
-        sp.add_argument("--holder", required=True, help="your session name (must match the lease)")
+        sp.add_argument("--holder", required=True, help="your holder name (must match the lease)")
         sp.add_argument(
             "--stage", default="", help="stop only this run (its stage id, e.g. 75c9b10f); the lease keeps the others"
         )

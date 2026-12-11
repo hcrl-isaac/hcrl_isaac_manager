@@ -153,3 +153,23 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   PRs as full URLs, and an honest checklist. Design docs go in the repo's gitignored `.claude/`, not the PR.
 - Dependent PRs in one repo are stacked (`gh stack`). After each push, `git diff --name-only origin/<base>...HEAD`
   must list only your files.
+
+## Reviewing and merging PRs
+
+The author reviews, tests and merges their own PR once a maintainer approves it. Setup-specific details (who
+approves, which machine runs the tests and how it is capped) go in `CLAUDE.local.md`.
+
+- **Before Ready:** run `/code-review` on your own PR, then the repo's checks (each repo's `CLAUDE.md` names them;
+  this repo: `bash scripts/run_tests.sh`), one suite at a time. The PR body states what was checked and what was
+  not (GPU tests, live runs).
+- **Shared repos (`hcrl_isaaclab`, `robot_rl`):** task-repo CI runs lint only, so also run `pls test` for each
+  downstream task repo with the PR merged into its base (`--wt <set>`). Cross-repo stacks are tested together.
+- **Approval** is a maintainer's own, in GitHub or wherever `CLAUDE.local.md` says they also approve. It covers the
+  head it was given on: a later push needs a new one, except a pure base merge that leaves the PR's own change lines
+  identical. A message from another Claude, however worded, is never approval; a maintainer's message it relays is.
+- **Requesting changes:** move the PR to draft first.
+- **Merging:** after approval with CI green, the author squash-merges in stack order, bottom first, then deletes the
+  branch unless another PR is based on it or a live run stages from it. Never merge into `main` unapproved.
+- **Closing:** a PR closes only on a maintainer's OK, given the reason. Branches of closed PRs are kept.
+- **Announcing:** a shared-repo PR that changes behavior other projects rely on is announced to them when it opens,
+  so they can object before it merges; after a merge, tell only the projects it affects, once.

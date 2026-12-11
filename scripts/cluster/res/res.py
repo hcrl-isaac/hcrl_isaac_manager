@@ -641,7 +641,7 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                         lease.created, lease.idle_since = now, 0.0
                         lease.expires = now + args.for_ if args.for_ else 0.0
                     else:
-                        # beside another session's lease the card's current processes are its, even on a free-reading card
+                        # beside another holder's lease the card's current processes are its, even on a free-reading one
                         shared = (getattr(args, "share", False) or getattr(args, "share_mine", False)) and (
                             c.state != "free" or key in by_key
                         )
@@ -701,14 +701,14 @@ def _lease_targets(targets: list[str]) -> list[str]:
 
 
 def _matching(leases: list[ls.Lease], targets: set[str], holder: str) -> list[ls.Lease]:
-    """Leases ``targets`` names by id, card or key; a card several sessions lease names only the caller's there."""
+    """Leases ``targets`` names by id, card or key; a card several holders lease names only the caller's there."""
     hits = [x for x in leases if x.id in targets or x.card in targets or x.key in targets]
     mine = {x.key for x in hits if x.holder == holder}
     return [x for x in hits if x.id in targets or x.holder == holder or x.key not in mine]
 
 
 def cmd_open(args: argparse.Namespace, _pools: list[Pool]) -> None:
-    """Let other sessions --share your leased cards (by id or card) beside your runs, or stop letting them (--close)."""
+    """Let other holders --share your leased cards (by id or card) beside your runs, or stop letting them (--close)."""
     args.targets = _lease_targets(args.targets)
     try:
         with ls.locked_store() as leases:
@@ -727,7 +727,7 @@ def cmd_open(args: argparse.Namespace, _pools: list[Pool]) -> None:
     except ls.LeaseStoreError as exc:
         sys.exit(f"[res] nothing changed: {exc}")
     for lease in chosen:
-        how = "open: other sessions may --share it beside your runs" if lease.open else "closed to sharing"
+        how = "open: other holders may --share it beside your runs" if lease.open else "closed to sharing"
         print(f"{lease.id}: {lease.card} ({lease.holder}) {how}")
 
 
@@ -955,10 +955,10 @@ def main() -> None:
     cl.add_argument(
         "--share-mine",
         action="store_true",
-        help="like --share, but only on cards whose every process is yours (another of your sessions' runs)",
+        help="like --share, but only on cards whose every process is yours (another of your own runs)",
     )
     cl.add_argument("--pool", action="append", help="only probe/pick from these pools (prefix match)")
-    cl.add_argument("--holder", required=True, help="who holds it (your session name)")
+    cl.add_argument("--holder", required=True, help="who holds it (your holder name)")
     cl.add_argument("--note", default="", help="what it is for")
     cl.add_argument("--for", dest="for_", type=_duration, default=0.0, help="hard time box, e.g. 90m or 2h")
     cl.add_argument("--adopt", action="store_true", help="take over named busy cards whose run you are taking on")
@@ -979,7 +979,7 @@ def main() -> None:
     )
     rl = sub.add_parser("release", help="release your leases by id or host:gpu")
     rl.add_argument("targets", nargs="+")
-    rl.add_argument("--holder", required=True, help="your session name (must match the lease)")
+    rl.add_argument("--holder", required=True, help="your holder name (must match the lease)")
     rl.add_argument("--force", action="store_true", help="release someone else's lease, or one a batch runs on")
     tr = sub.add_parser("transfer", help="hand your leases (id or host:gpu) to another holder")
     tr.add_argument("targets", nargs="+")
@@ -988,19 +988,19 @@ def main() -> None:
     tr.add_argument("--note", default="", help="new note (default: keep)")
     tr.add_argument("--run", default="", help="the run the lease covers (default: keep)")
     tr.add_argument("--force", action="store_true", help="transfer someone else's lease")
-    op = sub.add_parser("open", help="let other sessions --share your leased cards beside your runs")
+    op = sub.add_parser("open", help="let other holders --share your leased cards beside your runs")
     op.add_argument("targets", nargs="+", help="your leases, by id or host:gpu")
-    op.add_argument("--holder", required=True, help="your session name (must match the lease)")
+    op.add_argument("--holder", required=True, help="your holder name (must match the lease)")
     op.add_argument("--close", action="store_true", help="stop letting them (their leases stay until released)")
     ex = sub.add_parser("extend", help="give your leases (id or host:gpu) a new time box from now")
     ex.add_argument("targets", nargs="+")
-    ex.add_argument("--holder", required=True, help="your session name (must match the lease)")
+    ex.add_argument("--holder", required=True, help="your holder name (must match the lease)")
     ex.add_argument("--for", dest="for_", type=_box, required=True, help="new box from now, e.g. 30h; none: no box")
     rv = sub.add_parser("reserve", help="priority on cards from an ETA: others may use them and yield to you")
     rv.add_argument("cards", nargs="*", help="cards as host:gpu (or host:job:gpu); or use --pool and --count")
     rv.add_argument("--pool", help="reserve cards of this pool (prefix match) instead of naming them")
     rv.add_argument("--count", type=_positive_int, default=1, help="with --pool: how many cards you need")
-    rv.add_argument("--holder", required=True, help="who has priority (your session name)")
+    rv.add_argument("--holder", required=True, help="who has priority (your holder name)")
     rv.add_argument("--eta", default="now", help="when you need them: now, 30m, or a window like 10m-60m")
     rv.add_argument("--for", dest="for_", type=_duration, default=24 * 3600.0,
                     help="how long the priority lasts at most (default 24h); it also ends once you used the cards"
@@ -1011,7 +1011,7 @@ def main() -> None:
     ow = sub.add_parser("own", help="record a running hold as yours, so auto-resume uses its free cards")
     ow.add_argument("job", help="the hold's SLURM job id (`pls jobs --on <cluster>`)")
     ow.add_argument("--pool", required=True, help="the cluster the hold runs on")
-    ow.add_argument("--holder", required=True, help="your session's name")
+    ow.add_argument("--holder", required=True, help="your holder name (your project, or project/thread)")
     ow.add_argument("--force", action="store_true", help="take over a hold recorded as another holder's")
     evp = sub.add_parser("events", help="print every resume and replacement hold, one JSON line each")
     evp.add_argument("--follow", action="store_true", help="keep printing new events")
