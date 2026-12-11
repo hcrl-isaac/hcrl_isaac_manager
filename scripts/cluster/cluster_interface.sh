@@ -19,8 +19,9 @@ if [ ! -f "${CONFIG_DIR}/${CLUSTER}/.env.cluster" ]; then
 fi
 CLUSTER_ENV_FILE="${CONFIG_DIR}/${CLUSTER}/.env.cluster"
 
-# Reuse the persistent SSH control master (opened by `cluster_dev.sh start`) so push/job need no 2FA.
-SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=${HOME}/.ssh/cm/%C" -o ControlPersist=48h -o ConnectTimeout=60)
+# Over the persistent SSH master only (cluster_dev.sh opens it): a login here, with no one at the prompt, would answer
+# 2FA with an empty code that TACC counts against the token.
+SSH_OPTS=(-o ControlMaster=no -o "ControlPath=${HOME}/.ssh/cm/%C" -o BatchMode=yes -o ConnectTimeout=60)
 
 source "${SCRIPT_DIR}/tools/restore_profiles.sh"
 
@@ -35,8 +36,8 @@ source_cluster_env() {
 }
 
 ensure_ssh_master() {
-    echo "[INFO] Connecting to $CLUSTER_LOGIN (the open connection, or 2FA once)"
-    ssh "${SSH_OPTS[@]}" "$CLUSTER_LOGIN" true
+    ssh "${SSH_OPTS[@]}" -O check "$CLUSTER_LOGIN" >/dev/null 2>&1 && return 0
+    CLUSTER="$CLUSTER" bash "${SCRIPT_DIR}/cluster_dev/cluster_dev.sh" open >&2
 }
 
 # Build the HPC Apptainer (.sif) from the shared docker image (building the image first if needed).
