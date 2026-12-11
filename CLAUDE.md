@@ -48,6 +48,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 - Missing dependency? `uv pip install --python ilab/bin/python <pkg>`. Never install another torch over the lock's,
   never `uv sync --active` or `pip install -e` a worktree into `ilab` (that repoints the shared venv), and after
   anything that could touch torch, check `torch.cuda.get_arch_list()` covers your GPU (e.g. `sm_120` for Blackwell).
+- **Cloud containers** (repos cloned side by side, no GPU): `scripts/cloud/pls` on PATH builds a CPU-test `ilab` on its
+  first call (`scripts/cloud/setup.sh`, ~1.5 min). It runs `pls test` and `pls test-scripts`; compute verbs refuse.
 
 ## Running code
 

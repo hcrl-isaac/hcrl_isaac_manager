@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from hcrl_cli import cli, infra, launch, workspace
 from hcrl_cli.proc import VENV_PY
 
+cli.CLOUD_MARKER = Path("/nonexistent/CLOUD")  # every test runs as on hcrl2 unless it marks the venv as a cloud one
+
 
 class HandoffError(Exception):
     """Raised by the stubbed handoff so a test sees the final command instead of an exec."""
@@ -650,6 +652,53 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(ctx.exception.cmd[0:2], ["bash", "-c"])
         self.assertNotIn("secret", " ".join(ctx.exception.cmd))
         self.assertEqual(ctx.exception.cmd[-1], "--list")
+
+
+class CloudTest(unittest.TestCase):
+    """A cloud CPU-test venv (scripts/cloud/setup.sh) refuses what needs hcrl2 or its compute."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)], check=True))
+
+    def _pls(self, *argv: str, cloud: bool = True) -> str:
+        marker = self.tmp / ("CLOUD" if cloud else "none")
+        if cloud:
+            marker.touch()
+        with (
+            mock.patch.object(cli, "CLOUD_MARKER", marker),
+            mock.patch.object(infra, "handoff", _handoff),
+            mock.patch.object(workspace, "handoff", _handoff),
+            mock.patch.object(launch, "main", side_effect=HandoffError(["run"], None)),
+            mock.patch("os.chdir"),
+            self.assertRaises((SystemExit, HandoffError)) as ctx,
+        ):
+            cli.main(list(argv))
+        return str(ctx.exception)
+
+    def test_compute_verbs_refuse_in_the_cloud_only(self) -> None:
+        for argv in (
+            ["res", "status"],
+            ["stage", "--on", "c"],
+            ["run", "--on", "hcrl2", "--", "train"],
+            ["run", "--batch"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn("Remote Control", self._pls(*argv))
+        self.assertNotIn("Remote Control", self._pls("res", "status", cloud=False))
+
+    def test_tests_and_local_runs_pass_in_the_cloud(self) -> None:
+        for argv in (["test", "robot_rl"], ["run", "--", "tools/x.py", "--on"]):
+            with self.subTest(argv=argv):
+                self.assertNotIn("Remote Control", self._pls(*argv))
+
+    def test_pls_test_names_dependency_repos_not_checked_out(self) -> None:
+        repo = self.tmp / "resources" / "demo_tasks"
+        repo.mkdir(parents=True)
+        (self.tmp / "resources" / "hcrl_robots").mkdir()
+        (repo / "dependencies.yaml").write_text("deps:\n  - name: hcrl_robots\n    ref: main\n  - name: demo_robots\n")
+        with mock.patch.object(workspace, "ROOT", self.tmp):
+            self.assertEqual(workspace._missing_deps(repo), ["demo_robots"])
 
 
 class Sim2realTest(unittest.TestCase):

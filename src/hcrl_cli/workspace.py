@@ -244,6 +244,15 @@ A workspace repo's CPU smoke tests (pytest -m "not gpu"; default repo hcrl_isaac
               with every worktree'd package of the set importable ahead of the main checkouts"""
 
 
+def _missing_deps(repo_dir: Path) -> list[str]:
+    """Repos the repo's dependencies.yaml names that are not checked out under resources/."""
+    deps_file = repo_dir / "dependencies.yaml"
+    if not deps_file.is_file():
+        return []
+    names = re.findall(r"^\s*-\s*name:\s*([\w.-]+)", deps_file.read_text(), re.MULTILINE)
+    return [n for n in names if not (ROOT / "resources" / n).is_dir()]
+
+
 def test(repo: str, args: list[str]) -> None:
     """A workspace repo's CPU smoke tests (skips `-m gpu`), on the main checkouts or a worktree set (``--wt``)."""
     if repo in ("-h", "--help"):
@@ -269,6 +278,8 @@ def test(repo: str, args: list[str]) -> None:
         print(f"[worktree] {wt}: {', '.join(overridden)} (others from main checkouts)", file=sys.stderr)
     if not where.is_dir():
         sys.exit(f"[pls] test: no repo {repo} under resources/ (see `pls test --help`)")
+    if missing := _missing_deps(where):
+        print(f"[pls] test: {repo} depends on {', '.join(missing)}, not under resources/; tests that need it fail")
     os.chdir(where)
     # pls_exit_status keeps pytest's exit status when the repo's conftest has launched Kit (which exits 0)
     plugins = str(Path(__file__).resolve().parent / "pytest_plugins")

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# `pls` for cloud containers: the first call builds the CPU-test ilab venv (scripts/cloud/setup.sh, ~1.5 min), later
+# calls go straight to it. The environment's setup script links this onto PATH, so threads that never test pay nothing.
+manager="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+if [ ! -f "$manager/ilab/CLOUD" ]; then
+    echo "[pls] first call in this container: building the CPU-test venv (~1.5 min, log in /tmp/pls-cloud-setup.log)" >&2
+    bash "$manager/scripts/cloud/setup.sh" > /tmp/pls-cloud-setup.log 2>&1 \
+        || { tail -20 /tmp/pls-cloud-setup.log >&2; echo "[pls] cloud setup failed; see the log" >&2; exit 1; }
+fi
+exec "$manager/ilab/bin/pls" "$@"
