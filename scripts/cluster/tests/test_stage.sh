@@ -240,6 +240,9 @@ mkr motion_datasets README.md data
 mkdir -p "$L/resources/motion_datasets/clips" "$R/resources/motion_datasets"
 echo pt > "$L/resources/motion_datasets/clips/walk.pt" && echo m > "$L/resources/motion_datasets/clips/walk.manifest.json"
 echo raw > "$L/resources/motion_datasets/clips/walk.npz" && echo keep > "$R/resources/motion_datasets/remote_only.pt"
+commit() { git -C "$1" add -A && git -C "$1" commit -qm "${2:-data}"; }  # commit DIR [MSG]: only committed data ships
+commit "$L/resources/motion_datasets"
+echo scratch > "$L/resources/motion_datasets/clips/scratch.pt"  # never committed
 echo uncommitted > "$G/whole_new.py"
 mkdir -p "$G/worktrees/other/pkg" "$G/.claude" && echo big > "$G/worktrees/other/pkg/huge.bin" && echo s > "$G/.claude/notes.md"
 dev stage > "$T/out_w1" 2>&1
@@ -256,11 +259,13 @@ check "the data repo is a link to the shared copy" "[ \"\$(readlink '$dt/resourc
 check "its training files are added there" "[ -f '$R/resources/motion_datasets/clips/walk.pt' ] && [ -f '$R/resources/motion_datasets/clips/walk.manifest.json' ]"
 check "other files are not" "[ ! -e '$R/resources/motion_datasets/clips/walk.npz' ] && [ ! -e '$R/resources/motion_datasets/README.md' ]"
 check "and nothing there is deleted" "[ -f '$R/resources/motion_datasets/remote_only.pt' ]"
+check "an uncommitted data file is not added" "[ ! -e '$R/resources/motion_datasets/clips/scratch.pt' ]"
 check "nothing lands on the shared workspace's code" "[ ! -e '$R/resources/robot_rl' ]"
 
 # `data --wt SET` adds the set's data worktree's new files, never replacing one the shared copy already has
 md="$L/resources/motion_datasets/worktrees/t2"
-mkdir -p "$md/clips" && echo branch > "$md/clips/t2.pt" && echo branch > "$md/clips/walk.pt"
+git -C "$L/resources/motion_datasets" worktree add -q -b t2 "$md"
+echo branch > "$md/clips/t2.pt" && echo branch > "$md/clips/walk.pt" && commit "$md"
 dev data --wt t2 > "$T/out_dwt0" 2>&1; rc=$?
 check "a set whose file differs from the cluster's copy is refused, naming it" \
     "[ $rc != 0 ] && grep -q 'clips/walk.pt' '$T/out_dwt0' && [ ! -e '$R/resources/motion_datasets/clips/t2.pt' ]"
@@ -281,10 +286,10 @@ check "data --check names a changed file of the same size, not one that only has
     "[ $rc = 0 ] && [ \"\$(cat '$T/out_chk1')\" = motion_datasets/clips/walk.pt ]"
 check "and leaves it alone" "grep -qx PT '$R/resources/motion_datasets/clips/walk.pt'"
 cp "$T/walk_keep" "$R/resources/motion_datasets/clips/walk.pt"
-echo pq > "$md/clips/walk.pt"  # a same-size change, as a retrained policy of one architecture is
+echo pq > "$md/clips/walk.pt" && commit "$md"  # a same-size change, as a retrained policy of one architecture is
 dev data --wt t2 > "$T/out_dwt4" 2>&1; rc=$?
 check "a same-size changed file is refused too" "[ $rc != 0 ] && grep -q 'clips/walk.pt' '$T/out_dwt4'"
-rm "$md/clips/walk.pt"
+rm "$md/clips/walk.pt" && commit "$md"
 dev data --wt t2 > "$T/out_dwt3" 2>&1; rc=$?
 check "a set adding only new files needs no flag" "[ $rc = 0 ]"
 dev data --wt nope > "$T/out_dwt2" 2>&1; rc=$?
