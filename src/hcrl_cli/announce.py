@@ -550,7 +550,8 @@ def projects(args: argparse.Namespace) -> None:
 def install_hook(args: argparse.Namespace) -> None:
     """Add the delivery hook to a Claude Code settings file (idempotent)."""
     src = Path(__file__).resolve().parents[1]
-    cmd = f"PYTHONPATH={shlex.quote(str(src))} python3 -m hcrl_cli.announce hook"
+    q = shlex.quote(str(src))
+    cmd = f"[ ! -d {q} ] || PYTHONPATH={q} python3 -m hcrl_cli.announce hook"  # a missing checkout stays silent
     path = Path(args.settings).expanduser()
     settings = _read_json(path, {}) if path.exists() else {}
     hooks = settings.setdefault("hooks", {})
