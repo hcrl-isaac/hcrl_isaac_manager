@@ -28,6 +28,9 @@ BASE_PROVIDED = {"torch", "torchvision", "isaaclab", "isaacsim"}
 # Nested packages outside the catalogue: only holosoma's retargeting package is a runtime dependency.
 NESTED_PACKAGES = ("holosoma/src/holosoma_retargeting",)
 
+# Robot deployment repos: the deploy sim stubs their on-robot imports (gamepad, keyboard, SDK), so the image needs none.
+DEPLOY_REPOS = ("booster-deploy",)
+
 
 def normalize(name: str) -> str:
     """Normalize a distribution name for comparison (PEP 503)."""
@@ -118,7 +121,7 @@ def collect(resources: Path, repos: list[str]) -> tuple[dict[str, list[tuple[str
         Mapping of distribution name to (specifier, source repo) pairs, and the set of workspace
         package names to exclude as self-references.
     """
-    directories = [resources / name for name in repos]
+    directories = [resources / name for name in repos if name not in DEPLOY_REPOS]
     directories += [resources / nested for nested in NESTED_PACKAGES]
 
     workspace_names = set()

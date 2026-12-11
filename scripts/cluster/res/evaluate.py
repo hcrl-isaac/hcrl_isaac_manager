@@ -530,57 +530,37 @@ def lfs_pointers(src: str) -> list[str]:
 
 
 TOOL_REPOS = ("hcrl_sim2real",)  # package repos outside the worktree set that runs (and --venv tools) import
+# robot deployment repos that hcrl_sim2real's deploy sim reads (never installed): repo -> the variable it finds them by
+DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
 
 
-@dataclass(frozen=True)
-class Sibling:
-    """A repo beside the workspace (not under resources/) that a run can ask for with ``--with``."""
-
-    path: str  # default checkout, ~ expanded
-    # the top-level dirs shipped (a deploy repo's models/ stay behind); () ships every tracked file
-    dirs: tuple[str, ...]
-    env: str  # the variable the run finds it by
-    importable: bool = False  # its root goes on PYTHONPATH
-
-
-SIBLINGS = {"booster-deploy": Sibling("~/booster-deploy", ("configs", "src"), "BOOSTER_DEPLOY_ROOT")}
-
-
-def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, Sibling]]:
-    """``--with <repo>[=<path>]`` -> repo name -> (local checkout, how it ships), checked to be a git checkout.
-
-    A repo not in ``SIBLINGS`` needs its path, ships every tracked file, goes on PYTHONPATH and is found by
-    ``<REPO>_ROOT``.
+def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
+    """``--with <repo>=<path>`` -> repo name -> (local checkout, the ``<REPO>_ROOT`` variable the run finds it by).
 
     Args:
         specs: The ``--with`` values.
         workspace: The workspace's repo names, refused here (another checkout of one goes through ``--wt``).
 
     Returns:
-        Repo name -> (absolute local path, its ``Sibling``).
+        Repo name -> (absolute local path, its variable).
     """
     found = {}
     for spec in specs:
         name, _, path = spec.partition("=")
         if name in workspace:  # its imports would still resolve to the staged workspace copy
             sys.exit(f"[res] --with {spec}: {name} is a workspace repo; run another checkout of it with --wt")
-        sib = SIBLINGS.get(name)
-        if sib is None:
-            if not path:
-                sys.exit(
-                    f"[res] --with {spec}: give its checkout as {name}=<path> (known by default: {', '.join(SIBLINGS)})"
-                )
-            sib = Sibling(path, (), f"{re.sub(r'[^A-Za-z0-9]', '_', name).upper()}_ROOT", importable=True)
-        path = os.path.abspath(os.path.expanduser(path or sib.path))
+        if not path:
+            sys.exit(f"[res] --with {spec}: give its checkout as {name}=<path>")
+        path = os.path.abspath(os.path.expanduser(path))
         if not os.path.isdir(os.path.join(path, ".git")) and not os.path.isfile(os.path.join(path, ".git")):
             sys.exit(f"[res] --with {spec}: {path} is not a git checkout")
-        found[name] = (path, sib)
+        found[name] = (path, f"{re.sub(r'[^A-Za-z0-9]', '_', name).upper()}_ROOT")
     return found
 
 
 def local_code(workspace: str, wt: str) -> dict[str, str]:
-    """The package repos a run imports (core, RL package, ``*_tasks``, ``TOOL_REPOS``, and a ``WT_ONLY_REPOS`` repo
-    the set has a worktree of), as worktree-set or main checkout paths.
+    """The repos a run ships as code (core, RL package, ``*_tasks``, ``TOOL_REPOS``, ``DEPLOY_REPOS``, and a
+    ``WT_ONLY_REPOS`` repo the set has a worktree of), as worktree-set or main checkout paths.
 
     Args:
         workspace: Manager checkout whose resources/ holds the repos.
@@ -594,7 +574,7 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
 
     resources = os.path.join(workspace, "resources")
     code, overridden = {}, False
-    for repo in [*workspace_repos(resources), *TOOL_REPOS]:
+    for repo in [*workspace_repos(resources), *TOOL_REPOS, *DEPLOY_REPOS]:
         main = os.path.join(resources, repo)
         if repo.endswith("_robots") or not os.path.isdir(main):
             continue
@@ -1421,7 +1401,7 @@ class Stage:
             return dest
         return self.put(src, f"ckpt/{name}/{os.path.basename(src)}")
 
-    def snapshot(self, repo: str, src: str, outputs: bool = True, only: tuple[str, ...] = ()) -> tuple[str, str]:
+    def snapshot(self, repo: str, src: str, outputs: bool = True) -> tuple[str, str]:
         """Bring one repo to an ssh target as a read-only ``<scratch>/res-eval/code/<repo>-<fingerprint>``.
 
         Args:
@@ -1429,7 +1409,6 @@ class Stage:
             src: Local checkout or worktree.
             outputs: Link the repo's run-output dirs to the box workspace's copy (package repos; never data repos,
                 whose workspace copy may not exist).
-            only: Ship just these top-level dirs (the snapshot is named after them too).
 
         Returns:
             The snapshot path and the repo's line for the stage MANIFEST.
@@ -1437,8 +1416,7 @@ class Stage:
         q = shlex.quote
         fp, desc = code_fingerprint(src)
         root = f"{self.t.scratch}/res-eval/code"
-        name = f"{repo}.{'+'.join(only)}" if only else repo
-        snap = f"{root}/{name}-{fp}"
+        snap = f"{root}/{repo}-{fp}"
         line = f"{repo} {src} {desc} -> {snap}"
 
         # run output a repo writes inside itself (logs/, outputs/, wandb/) lands in the box workspace's copy of that
@@ -1464,7 +1442,7 @@ class Stage:
             return snap, line
         part = f"{snap}.partial.{uuid.uuid4().hex[:6]}"
         prev = self._ssh(
-            f"ls -1dt {q(root)}/{name}-*/.complete 2>/dev/null | head -1", capture_output=True, text=True
+            f"ls -1dt {q(root)}/{repo}-*/.complete 2>/dev/null | head -1", capture_output=True, text=True
         ).stdout.strip()
         links = [f"--link-dest={os.path.dirname(prev)}/"] if prev else []
         print(f"[res] uploading {repo} ({desc}) -> {self.t.host}:{snap}", file=sys.stderr)
@@ -1473,8 +1451,7 @@ class Stage:
             self._ssh(f"mkdir -p {q(part)}")
             ssh = self._rsync_ssh()
             cmd = ["rsync", "-rlp", "--checksum", "-s", "--from0", "--files-from=-", *links, "-e", ssh, f"{src}/"]
-            files = [f for f in code_files(src) if not only or f.split(b"/")[0].decode() in only]
-            if subprocess.run([*cmd, f"{self.t.ssh}:{part}/"], input=b"\0".join(files)).returncode != 0:
+            if subprocess.run([*cmd, f"{self.t.ssh}:{part}/"], input=b"\0".join(code_files(src))).returncode != 0:
                 sys.exit(f"[res] could not upload {repo} to {self.t.host}")
             finish = (
                 f"{rw(q(part))} touch {q(part)}/.complete && chmod -R a-w {q(part)} && "
@@ -2008,7 +1985,7 @@ def _takes_launcher_args(path: str) -> bool:
         return False
 
 
-def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | None = None) -> tuple[str, str]:
+def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, str]] | None = None) -> tuple[str, str]:
     """``(repo, path)`` for a ``<repo>:<path>`` script inside a shipped package repo, else ``("", "")``.
 
     Args:
@@ -2400,7 +2377,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         sys.exit("[res] --venv builds a venv and --root uses an install root's: pass one")
     env = parse_env(args.env or [])
     refs = parse_checkpoints(args.checkpoint or [])
-    if clash := sorted(set(env) & {sib.env for _, sib in siblings.values()}):
+    if clash := sorted(set(env) & {var for _, var in siblings.values()}):
         sys.exit(f"[res] --env {', '.join(clash)} and --with both set it; --with points it at the shipped copy")
     if args.wt and not args.tree and not args.allow_dirty and (dirty := dirty_worktrees(local_workspace(), args.wt)):
         sys.exit(
@@ -2522,21 +2499,31 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             pythonpath, manifest, stage.tree = [], [use_tree(t, args.tree)], args.tree
         else:
             code = local_code(source, args.wt)
+            for dep in [r for r in DEPLOY_REPOS if r in code and t.kind != "local"]:
+                if pointers := lfs_pointers(code[dep]):  # its policies are LFS files the deploy sim loads
+                    sys.exit(
+                        f"[res] {dep} at {code[dep]} has {len(pointers)} git-lfs pointer(s), not content"
+                        f" ({', '.join(pointers[:3])}): run `git lfs pull` there"
+                    )
             pythonpath, manifest = stage.sync_code(
                 code, local_data(source, args.wt), args.root or "", args.cluster_assets
             )
+            # a shipped deployment repo is not always beside hcrl_sim2real (an ssh snapshot), so point its variable
+            shipped = dict(zip(code, pythonpath[: len(code)], strict=True))
+            for dep, var in DEPLOY_REPOS.items():
+                if dep in shipped:
+                    env.setdefault(var, shipped[dep])
         with_paths = []  # the --with repos a SLURM container imports, after its own tree
-        for name, (src, sib) in siblings.items():  # a sibling repo, found through its variable (and PYTHONPATH)
+        for name, (src, var) in siblings.items():  # a sibling repo, found through its variable and PYTHONPATH
             if t.kind == "local":
-                env[sib.env] = src
-                manifest.append(f"{name} {src} {_describe(src)} (in place, {sib.env})")
+                env[var] = src
+                manifest.append(f"{name} {src} {_describe(src)} (in place, {var})")
             else:  # a SLURM snapshot sits on the cluster's scratch, which its container sees under artifacts/
-                snap, line = stage.snapshot(name, src, outputs=False, only=sib.dirs)
-                env[sib.env] = container_path(t, snap)
-                manifest.append(f"{line} ({', '.join(sib.dirs) + ' only, ' if sib.dirs else ''}{sib.env})")
-            if sib.importable:
-                pythonpath.append(container_path(t, env[sib.env]))
-                with_paths.append(env[sib.env])
+                snap, line = stage.snapshot(name, src, outputs=False)
+                env[var] = container_path(t, snap)
+                manifest.append(f"{line} ({var})")
+            pythonpath.append(container_path(t, env[var]))
+            with_paths.append(env[var])
         if args.root:
             manifest.append(f"python {args.root}/venv (--root)")
         if args.allow_dirty:
@@ -2557,7 +2544,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.cmd:  # from the box workspace (its manager root), or the run's work dir in a SLURM container
             target_script, cwd = "", work if t.kind == "slurm" else ""
         elif repo in siblings:  # a --with repo's own file, from the run's work dir
-            target_script, cwd = f"{container_path(t, env[siblings[repo][1].env])}/{rel}", work
+            target_script, cwd = f"{container_path(t, env[siblings[repo][1]])}/{rel}", work
         elif repo:  # run the shipped repo's own file, from its root, so its sibling imports resolve
             # the shipped repos lead pythonpath, each at its package root; importable asset repos (ssti_robots) follow
             entries = dict(zip(code, pythonpath[: len(code)], strict=True)) if not args.tree else {}
@@ -2747,10 +2734,9 @@ def parser() -> argparse.ArgumentParser:
         "--with",
         dest="with_",
         action="append",
-        metavar="REPO[=PATH]",
-        help=f"ship a repo beside the workspace and point its variable at it ({', '.join(SIBLINGS)}: default path"
-        " ~/<repo>); any other git checkout as NAME=PATH ships whole, on PYTHONPATH, as <NAME>_ROOT, and runs its"
-        " scripts as NAME:<path> (repeatable). On a SLURM card the run sees only the container's mounts: data it"
+        metavar="NAME=PATH",
+        help="ship a git checkout beside the workspace whole, on PYTHONPATH, as <NAME>_ROOT, and run its scripts as"
+        " NAME:<path> (repeatable). On a SLURM card the run sees only the container's mounts: data it"
         " reads must sit under the cluster's artifacts dir (the container's /workspace/artifacts)",
     )
     ev.add_argument(
