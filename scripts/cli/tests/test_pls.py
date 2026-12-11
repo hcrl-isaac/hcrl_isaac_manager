@@ -23,6 +23,7 @@ from hcrl_cli.proc import VENV_PY
 cli.CLOUD_MARKER = Path(
     "/nonexistent/CLOUD"
 )  # every test runs as on a workspace machine unless it marks the venv as a cloud one
+cli.announce = types.SimpleNamespace(check_verb=lambda verb: None)  # no announcement blocks a verb or reaches GitHub
 
 
 class HandoffError(Exception):

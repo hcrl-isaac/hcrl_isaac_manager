@@ -1,0 +1,257 @@
+"""`pls announce` (src/hcrl_cli/announce.py): addressing, validation, delivery by the hook, blocking.
+
+GitHub is stubbed: the board is an in-memory dict and writes are recorded, never sent.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "src"))
+
+from hcrl_cli import announce as an
+
+INFRA, WMFB, BFM = "chan_01AqrMYtZ3XoMjTepeJxtMyy", "chan_01WorldModelFBxxxxxxxx", "chan_01ManipBFMxxxxxxxxxxx"
+PROJECTS = {INFRA: {"name": "infra"}, WMFB: {"name": "world-model FB"}, BFM: {"name": "manipulation BFM"}}
+
+
+def item(
+    iid: str,
+    to: list[str],
+    frm: str = INFRA,
+    urgent: bool = False,
+    block: tuple[str, ...] | list[str] = (),
+    block_for: dt.timedelta | None = None,
+    age: dt.timedelta = dt.timedelta(0),
+    life: dt.timedelta = dt.timedelta(days=1),
+) -> dict:
+    created = an.now() - age
+    return {
+        "id": iid,
+        "from": frm,
+        "to": list(to),
+        "urgent": urgent or bool(block),
+        "why": "bundles move at 14:00, runs reading them fail" if urgent or block else None,
+        "block": list(block),
+        "block_until": an.stamp(created + block_for) if block_for else None,
+        "created": an.stamp(created),
+        "expires": an.stamp(created + life),
+        "text": f"text of {iid}",
+    }
+
+
+def board(*items: dict, acks: tuple[str, ...] | list[str] = ()) -> dict:
+    return {"fetched": 0, "head": "h", "items": {i["id"]: i for i in items}, "acks": list(acks), "projects": PROJECTS}
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patches = [
+            mock.patch.object(an, "CACHE", Path(self.tmp.name)),
+            mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}, clear=False),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("PLS_PROJECT", None)
+        self.board = board()
+        self.commits = []
+        for name, fn in (
+            ("load_board", lambda max_age=an.REFRESH_S: self.board),
+            ("commit", lambda changes, message: self.commits.append((changes, message)) or "sha"),
+        ):
+            p = mock.patch.object(an, name, side_effect=fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def as_project(self, pid: str, name: str | None = None) -> None:
+        an._write_json(an.session_file("s1"), {"project": pid, "name": name, "seen": []})
+
+
+class TestAddressing(Base):
+    def test_names_match_ignoring_case_and_spaces(self) -> None:
+        self.assertEqual(an.resolve("Manipulation bfm", PROJECTS), BFM)
+        self.assertEqual(an.resolve("world-model-fb", PROJECTS), WMFB)
+        self.assertEqual(an.resolve("all", PROJECTS), an.ALL)
+        self.assertEqual(an.resolve(WMFB, PROJECTS), WMFB)
+
+    def test_unknown_name_suggests_the_nearest(self) -> None:
+        with self.assertRaisesRegex(an.AnnounceError, 'did you mean "manipulation BFM"'):
+            an.resolve("manipulation bfm2", PROJECTS)
+
+    def test_shared_name_asks_for_the_id(self) -> None:
+        with self.assertRaisesRegex(an.AnnounceError, "give the id"):
+            an.resolve("infra", {**PROJECTS, "chan_01Otherxxxxxxxxxxxxxx": {"name": "Infra"}})
+
+    def test_identity_from_a_wake(self) -> None:
+        wake = '<wake><project id="chan_01AqrMYtZ3XoMjTepeJxtMyy" name="infra" type="project">'
+        self.assertEqual(an.learn_identity(wake), (INFRA, "infra"))
+        start = 'Project: "infra" (id: `chan_01AqrMYtZ3XoMjTepeJxtMyy`)'
+        self.assertEqual(an.learn_identity(start), (INFRA, None))
+        self.assertEqual(an.context_name(start), "infra")
+        self.assertEqual(an.learn_identity("no project here"), (None, None))
+
+
+class TestSend(Base):
+    def send(self, *argv: str) -> tuple[dict, str]:
+        args = an.parser().parse_args(list(argv))
+        an.send(args)
+        return self.commits[-1]
+
+    def test_normal_send_writes_one_item(self) -> None:
+        self.as_project(INFRA, "infra")
+        changes, message = self.send("--to", "world-model FB", "bundles renamed")
+        (path,) = changes
+        it = json.loads(changes[path])
+        self.assertEqual((it["from"], it["to"], it["urgent"]), (INFRA, [WMFB], False))
+        self.assertEqual(an.parse_stamp(it["expires"]) - an.parse_stamp(it["created"]), dt.timedelta(days=1))
+        self.assertEqual(message, "infra -> world-model FB: bundles renamed")
+
+    def test_urgent_needs_a_real_why(self) -> None:
+        self.as_project(INFRA)
+        for argv in (["--urgent"], ["--urgent", "--why", "soon"]):
+            with self.assertRaisesRegex(an.AnnounceError, "need --why"):
+                self.send("--to", "infra", *argv, "x")
+        with self.assertRaisesRegex(an.AnnounceError, "goes with --urgent"):
+            self.send("--to", "infra", "--why", "a long enough reason to matter", "x")
+
+    def test_block_needs_a_short_timeout(self) -> None:
+        self.as_project(INFRA)
+        why = ["--why", "bundles move at 14:00, runs reading them fail"]
+        with self.assertRaisesRegex(an.AnnounceError, "needs --block-for"):
+            self.send("--to", "all", "--block", "run", *why, "x")
+        with self.assertRaisesRegex(an.AnnounceError, "at most 1h"):
+            self.send("--to", "all", "--block", "run", "--block-for", "2h", *why, "x")
+        with self.assertRaisesRegex(an.AnnounceError, "never announce"):
+            self.send("--to", "all", "--block", "announce", "--block-for", "1h", *why, "x")
+        changes, message = self.send("--to", "all", "--block", "run,stage", "--block-for", "30m", *why, "x")
+        it = json.loads(next(iter(changes.values())))
+        self.assertEqual((it["block"], it["urgent"]), (["run", "stage"], True))
+        self.assertTrue(message.startswith("[blocking] infra -> all"))
+
+    def test_expiry_is_capped(self) -> None:
+        self.as_project(INFRA)
+        with self.assertRaisesRegex(an.AnnounceError, "at most 14d"):
+            self.send("--to", "all", "--expires", "15d", "x")
+
+    def test_unknown_sender_is_refused(self) -> None:
+        with self.assertRaisesRegex(an.AnnounceError, "can't tell which project"):
+            self.send("--to", "all", "x")
+
+
+class TestHook(Base):
+    def run_hook(self, event: str, prompt: str | None = None) -> dict | None:
+        e = {"hook_event_name": event, "session_id": "s1"}
+        if prompt is not None:
+            e["prompt"] = prompt
+        return an.hook(e)
+
+    def wake(self, pid: str = WMFB, name: str = "world-model FB") -> str:
+        return f'<wake><project id="{pid}" name="{name}" type="project"><thread>...</thread></project></wake>'
+
+    def test_turn_start_delivers_once_and_learns_the_project(self) -> None:
+        self.board = board(item("a1", [WMFB]), item("a2", [BFM]), item("a3", ["all"]), item("a4", ["all"], frm=WMFB))
+        out = self.run_hook("UserPromptSubmit", self.wake())
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("text of a1", text)
+        self.assertIn("text of a3", text)
+        self.assertNotIn("text of a2", text)  # someone else's
+        self.assertNotIn("text of a4", text)  # its own
+        self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
+        self.assertEqual(an.identity(), (WMFB, "world-model FB"))
+
+    def test_tool_calls_deliver_only_urgent(self) -> None:
+        self.as_project(WMFB)
+        self.board = board(item("n1", [WMFB]), item("u1", [WMFB], urgent=True))
+        text = self.run_hook("PostToolUse")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("URGENT", text)
+        self.assertNotIn("text of n1", text)
+        self.assertIn("text of n1", self.run_hook("UserPromptSubmit", "")["hookSpecificOutput"]["additionalContext"])
+
+    def test_nothing_new_prints_nothing(self) -> None:
+        self.as_project(WMFB)
+        self.assertIsNone(self.run_hook("PostToolUse"))
+        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)))
+        self.assertIsNone(self.run_hook("UserPromptSubmit", ""))
+
+    def test_unknown_project_gets_only_all(self) -> None:
+        self.board = board(item("a1", [WMFB]), item("a3", ["all"]))
+        text = self.run_hook("UserPromptSubmit", "no wake tag")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("text of a3", text)
+        self.assertNotIn("text of a1", text)
+
+    def test_a_wake_name_renames_but_a_thread_start_name_does_not(self) -> None:
+        self.run_hook("UserPromptSubmit", self.wake(WMFB, "world-model FB v2"))
+        projects = json.loads(self.commits[-1][0]["projects.json"])
+        self.assertEqual(projects[WMFB]["name"], "world-model FB v2")
+        n = len(self.commits)
+        self.run_hook("UserPromptSubmit", 'Project: "SuperMimic" (id: chan_01WorldModelFBxxxxxxxx)')
+        self.assertEqual(len(self.commits), n)
+
+    def test_a_broken_board_stays_silent(self) -> None:
+        an.load_board.side_effect = an.AnnounceError("down")
+        self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
+
+    def test_expired_items_are_cleaned_once_an_hour(self) -> None:
+        self.as_project(WMFB)
+        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)), acks=[f"acks/old/{WMFB}"])
+        self.run_hook("PostToolUse")
+        self.assertEqual(set(self.commits[-1][0]), {"items/old.json", f"acks/old/{WMFB}"})
+        self.run_hook("PostToolUse")
+        self.assertEqual(len(self.commits), 1)
+
+
+class TestBlocking(Base):
+    def test_blocks_until_acked_or_timed_out(self) -> None:
+        self.as_project(WMFB)
+        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
+        self.assertIn("blocked by an announcement", an.check_verb("run"))
+        self.assertIsNone(an.check_verb("test"))
+        self.assertIsNone(an.check_verb("announce"))
+        self.board["acks"] = [f"acks/b1/{WMFB}"]
+        self.assertIsNone(an.check_verb("run"))
+        self.board = board(
+            item("b2", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30), age=dt.timedelta(hours=1))
+        )
+        self.assertIsNone(an.check_verb("run"))
+
+    def test_other_projects_and_unknown_callers_are_not_blocked(self) -> None:
+        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
+        self.assertIsNone(an.check_verb("run"))
+        self.as_project(BFM)
+        self.assertIsNone(an.check_verb("run"))
+
+    def test_ack_writes_one_marker(self) -> None:
+        self.as_project(WMFB, "world-model FB")
+        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
+        an.ack(argparse.Namespace(id="b1"))
+        changes, message = self.commits[-1]
+        self.assertEqual(list(changes), [f"acks/b1/{WMFB}"])
+        self.assertEqual(message, "ack b1 by world-model FB")
+
+
+class TestInstallHook(Base):
+    def test_idempotent_and_keeps_other_hooks(self) -> None:
+        path = Path(self.tmp.name) / "settings.json"
+        other = {"type": "command", "command": "echo other"}
+        path.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [other]}]}, "model": "x"}))
+        for _ in range(2):
+            an.install_hook(argparse.Namespace(settings=str(path)))
+        s = json.loads(path.read_text())
+        self.assertEqual(s["model"], "x")
+        self.assertEqual(len(s["hooks"]["UserPromptSubmit"]), 1)
+        self.assertEqual(s["hooks"]["PostToolUse"][0]["hooks"], [other])
+        self.assertEqual(len(s["hooks"]["PostToolUse"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
