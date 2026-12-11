@@ -128,7 +128,8 @@ SSH_OPTS=(-o ControlMaster=no -o "ControlPath=${SSH_CONTROL_DIR}/%C" -o BatchMod
 MASTER_OPTS=(-o ControlMaster=auto -o "ControlPath=${SSH_CONTROL_DIR}/%C" -o ControlPersist=48h \
              -o ServerAliveInterval=60 -o ServerAliveCountMax=10 -o TCPKeepAlive=yes -o ConnectTimeout=60)
 # the hop to a compute node goes over the master too: -J would pass none of these options and log in afresh
-NODE_HOP="ProxyCommand=ssh -o ControlMaster=no -o ControlPath=${SSH_CONTROL_DIR}/%%C -o BatchMode=yes -W %h:%p ${CLUSTER_LOGIN}"
+NODE_HOP="ProxyCommand=ssh -o ControlMaster=no -o ControlPath=$(printf %q "$SSH_CONTROL_DIR")/%%C -o BatchMode=yes"
+NODE_HOP+=" -W %h:%p $(printf %q "$CLUSTER_LOGIN")"
 
 mkdir -p "$STATE_DIR" "$SSH_CONTROL_DIR"; chmod 700 "$SSH_CONTROL_DIR" "$STATE_DIR"
 
@@ -152,7 +153,8 @@ live_sentinels() { on_login "squeue -u \$USER -h -t RUNNING -n cluster-dev-box -
 
 ensure_master() {
     if master_alive; then log "SSH master already open to $CLUSTER_LOGIN."; return 0; fi
-    if [ ! -t 0 ]; then
+    if [ ! -t 0 ]; then  # keys alone can still open it: BatchMode never answers a 2FA prompt
+        ssh -fN "${MASTER_OPTS[@]}" -o BatchMode=yes "$CLUSTER_LOGIN" 2>/dev/null && master_alive && return 0
         err "No SSH master to $CLUSTER_LOGIN and no terminal for its 2FA: run \`pls connect --on ${CLUSTER}\` in one."
         return 1
     fi
@@ -404,7 +406,7 @@ cmd_attach() {  # interactive shell on the compute node
     require_running
     if [ "$DD_MODE" = "ssh" ]; then
         log "ssh -> ${DD_NODE} (direct, proxied via master). Ctrl-D leaves node; job keeps running."
-        ssh "${SSH_OPTS[@]}" -t -o "$NODE_HOP" "${DEV_USER}@${DD_NODE}" "${@:-bash -l}"
+        ssh -t -o ConnectTimeout=60 -o "$NODE_HOP" "${DEV_USER}@${DD_NODE}" "${@:-bash -l}"  # may prompt: someone is here
     else
         log "srun --overlap onto job ${DD_JOBID}'s node (auth-safe). Ctrl-D leaves; job keeps running."
         ssh "${SSH_OPTS[@]}" -t "$CLUSTER_LOGIN" \
