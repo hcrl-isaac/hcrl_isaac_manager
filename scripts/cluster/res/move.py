@@ -184,7 +184,7 @@ def _current_repo(name: str) -> str:
     """The current name of a recorded ``<project>_tasks`` repo; a renamed repo keeps its history, so old commits check out."""
     if str(MANAGER_DIR / "scripts") not in sys.path:
         sys.path.insert(0, str(MANAGER_DIR / "scripts"))
-    from resolve_workspace import RENAMED_PROJECTS
+    from renamed_projects import RENAMED_PROJECTS
 
     old = name.removesuffix("_tasks")
     return f"{RENAMED_PROJECTS[old]}_tasks" if name.endswith("_tasks") and old in RENAMED_PROJECTS else name

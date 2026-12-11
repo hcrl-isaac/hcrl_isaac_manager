@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
+from renamed_projects import RENAMED_PROJECTS
 
 MANAGER_DIR = Path(__file__).resolve().parent.parent
 RESOURCES = MANAGER_DIR / "resources"
@@ -35,10 +36,6 @@ def _isaaclab_mode(isaaclab: dict) -> str:
     if "mode" in isaaclab:
         return isaaclab["mode"]
     return "source" if isaaclab.get("source", True) else "pip"
-
-
-# renamed project -> current name, named in the error when a per-user selection still uses the old one
-RENAMED_PROJECTS: dict[str, str] = {"umrl": "fbexplore", "hhlm": "fbexplore"}
 
 
 def _check_projects(projects: list[str], refs: dict, known: set[str], overrides_path: Path) -> None:
