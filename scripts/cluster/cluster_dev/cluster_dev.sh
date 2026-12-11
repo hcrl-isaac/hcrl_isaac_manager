@@ -133,6 +133,7 @@ mkdir -p "$STATE_DIR" "$SSH_CONTROL_DIR"; chmod 700 "$SSH_CONTROL_DIR" "$STATE_D
 #============================================================================
 log() { echo -e "[cluster_dev] $*"; }
 err() { echo -e "\033[31m[cluster_dev] ERROR: $*\033[0m" >&2; }
+warn() { echo -e "\033[33m[cluster_dev] WARNING: $*\033[0m" >&2; }
 
 state_get() { [ -f "$STATE_FILE" ] && grep -E "^$1=" "$STATE_FILE" | tail -1 | cut -d= -f2- || true; }
 state_set() {  # state_set KEY VALUE  (idempotent upsert)
@@ -147,12 +148,36 @@ master_alive() { ssh "${SSH_OPTS[@]}" -O check "$CLUSTER_LOGIN" >/dev/null 2>&1;
 live_sentinels() { on_login "squeue -u \$USER -h -t RUNNING -n cluster-dev-box -o '%i %N %L' 2>/dev/null" | sort -rn || true; }
 
 ensure_master() {
-    if master_alive; then log "SSH master already open to $CLUSTER_LOGIN."; return 0; fi
+    if master_alive; then log "SSH master already open to $CLUSTER_LOGIN."; data_report_once; return 0; fi
     log "Opening SSH master to $CLUSTER_LOGIN -- APPROVE THE 2FA PROMPT NOW (one time, if your site uses it)."
     # -f backgrounds only AFTER auth completes, so the 2FA/password prompt is interactive.
     ssh -fN "${SSH_OPTS[@]}" "$CLUSTER_LOGIN"
     master_alive && log "Master established (persists 48h, kept warm by keepalives)." \
                  || { err "Master failed to open."; return 1; }
+    data_report_once
+}
+
+# The first command over each new connection (whoever opened it) says which data files the cluster's shared copy
+# has another version of, since every run there loads that copy. Keyed by the master's pid; never fails a command.
+data_report_once() {
+    [ -n "${NO_DATA_REPORT:-}" ] && return 0
+    local pid marker stale
+    pid="$(ssh "${SSH_OPTS[@]}" -O check "$CLUSTER_LOGIN" 2>&1 | sed -nE 's/.*pid=([0-9]+).*/\1/p')"
+    [ -n "$pid" ] || return 0
+    marker="${STATE_DIR}/data_checked.${pid}"
+    [ -e "$marker" ] && return 0
+    if ! stale="$(_stale_data)"; then
+        warn "could not compare the data repos with ${CLUSTER}'s shared copy; run \`pls stage --on ${CLUSTER} data --check\`"
+        return 0
+    fi
+    rm -f "${STATE_DIR}"/data_checked.* && touch "$marker"
+    if [ -n "$stale" ]; then
+        warn "${CLUSTER}'s shared data differs from this workspace's in $(wc -l <<< "$stale") file(s); runs there load the" \
+            "cluster's copy:\n$(sed 's/^/  /' <<< "$stale")\nCheck \`pls jobs --on ${CLUSTER}\` for runs reading them," \
+            "then \`pls stage --on ${CLUSTER} data\` (it adds and overwrites, never deletes)."
+    else
+        log "${CLUSTER}'s shared data matches this workspace's." >&2
+    fi
 }
 
 # Run a command on the cluster login node over the master (no 2FA).
