@@ -204,14 +204,13 @@ def _resources_view(wt: str, resources: str, paths: dict[str, str]) -> str:
 def _here(argv: list[str], wt: str, command: bool) -> None:
     """This machine, with the ilab venv; ``wt`` routes PYTHONPATH (and repo files) to a worktree set."""
     sys.path.insert(0, str(ROOT / "scripts"))
+    import worktree_env
     from worktree_env import resolve, select
 
     pythonpath, core, overridden = select(wt)
     if overridden:
         print(f"[worktree] {wt}: {', '.join(overridden)} (others from main checkouts)", file=sys.stderr)
     if data := _data_repos(wt):
-        import worktree_env
-
         view = _resources_view(wt, worktree_env.RESOURCES_DIR, resolve(wt)[0])
         core = f"{view}/hcrl_isaaclab"
         pythonpath = ":".join(p for p in (worktree_env.import_root(core, "hcrl_isaaclab"), pythonpath) if p)
@@ -234,7 +233,10 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         path = f"{core}/scripts/{script}.py"
     elif named := _repo_path(script):
         repo, rel = named
-        path = f"{resolve(wt)[0].get(repo, str(ROOT / 'resources' / repo))}/{rel}"
+        paths = resolve(wt)[0]
+        if repo not in paths and (new := getattr(worktree_env, "LEGACY_REPOS", {}).get(repo)) in paths:
+            repo = new  # a renamed repo's script, from the current repo's checkout or the set's worktree of it
+        path = f"{paths.get(repo, str(ROOT / 'resources' / repo))}/{rel}"
     else:
         path = _local_file(script)
     guard = _physics_guard()
@@ -259,15 +261,19 @@ def _with_names(extra: list[str]) -> set[str]:
     return {spec.partition("=")[0] for spec in specs}
 
 
-def _card_script(script: str, shipped: set[str] = frozenset()) -> str:
-    """The card backend's script: a named one, ``<repo>:<path>`` of a workspace or ``--with`` repo, or a local file."""
+def _card_script(script: str, shipped: set[str] = frozenset(), tree: bool = False) -> str:
+    """The card backend's script: a named one, ``<repo>:<path>`` of a workspace or ``--with`` repo, or a local file.
+
+    With ``tree``, any ``<repo>:<path>`` passes, since the backend checks it in the staged tree (which can hold a repo
+    this workspace no longer has).
+    """
     if _is_name(script):
         return f"{CORE}:scripts/{script}.py"
     named = _repo_path(script)
     if named:
         return f"{named[0]}:{named[1]}"
     repo, sep, rel = script.partition(":") if ":" in script else script.partition("/")
-    if sep and rel and repo in shipped:  # the backend checks the file in the shipped repo
+    if sep and rel and (repo in shipped or (tree and ":" in script and not Path(proc.CALLER_CWD, script).exists())):
         return f"{repo}:{rel}"
     return _local_file(script)
 
@@ -376,5 +382,5 @@ def main(argv: list[str]) -> None:
         wt = ["--wt", ns.wt] if ns.wt else ["--tree", ns.tree] if ns.tree else []
         if ns.on.startswith("local:"):
             _disk_guard()
-        target = ["--cmd", script] if ns.cmd else [_card_script(script, _with_names(extra))]
+        target = ["--cmd", script] if ns.cmd else [_card_script(script, _with_names(extra), bool(ns.tree))]
         handoff([*CARD_CMD, *extra, *_card_flags(ns.on, _has_cpus(extra)), *wt, *target, "--", *args])

@@ -370,6 +370,10 @@ class BatchTest(unittest.TestCase):
         self._refused("--on", "ray", "--tree", "t", "--", "train")
         self._refused("--on", "delta", "--tree", "t", "--wt", "feat", "--", "census")
 
+    def test_a_tree_script_may_name_a_repo_only_the_tree_has(self) -> None:
+        h = self._pls("--on", "delta", "--tree", "t", "--holder", "me", "--", "hhlm_tasks:scripts/x.py")
+        self.assertEqual(h.cmd[-2:], ["hhlm_tasks:scripts/x.py", "--"])
+
 
 class RunTest(unittest.TestCase):
     """`pls run`: local runs, --wt, and the card and Ray targets."""
