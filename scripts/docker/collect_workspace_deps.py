@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from worktree_env import DEPLOY_REPOS  # noqa: E402
+from worktree_env import DEPLOY_REPOS
 
 MANAGER_DIR = Path(__file__).resolve().parents[2]
 
