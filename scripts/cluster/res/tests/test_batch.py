@@ -17,10 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import batch
 import leases as ls
 
-# stands in for evaluate.py: logs its argv, fails when an argument contains "bad"
+# stands in for evaluate.py: logs its argv, fails when an argument contains "bad", loses its login on "lost"
 FAKE = """import json, sys
 print(json.dumps(sys.argv[1:]))
-sys.exit(1 if any("bad" in a for a in sys.argv) else 0)
+sys.exit(255 if any("lost" in a for a in sys.argv) else 1 if any("bad" in a for a in sys.argv) else 0)
 """
 
 
@@ -127,6 +127,15 @@ class RunBatchTest(unittest.TestCase):
         logged = json.loads((self.out / "j1.log").read_text())
         self.assertIn("--poll", logged[: logged.index("--")])
         self.assertNotIn("--detach", logged, "a job itself is never left detached")
+
+    def test_a_detached_job_that_lost_its_login_stops_its_cards_worker(self) -> None:
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text("\n".join(json.dumps({"id": i, "args": [f"--tag={i}"]}) for i in ("lost1", "j2")))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = batch.run_batch(["--holder", "B"], ["L1"], str(jobs), str(self.out), "s.py", [], True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.status("lost1"), "failed rc=255")
+        self.assertFalse((self.out / "j2.status").exists(), "no job lands on a card its last run may still hold")
 
     def test_a_rerun_runs_only_what_is_not_ok(self) -> None:
         self.assertEqual(self.run_jobs(["j1", "bad1"], ["L1"]), 1)

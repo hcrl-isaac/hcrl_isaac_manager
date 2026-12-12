@@ -2038,10 +2038,6 @@ class ResolveRootTest(unittest.TestCase):
         self.assertIn("/var/local/u/isaac3/venv/bin/python", str(cm.exception.code))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PollRunTest(unittest.TestCase):
     """A polled SLURM run: its stage files read by the real poll command, run locally."""
 
@@ -2093,17 +2089,31 @@ class PollRunTest(unittest.TestCase):
         self.assertIn("printed a Python traceback", out)
 
     def test_a_runner_that_stopped_beating_ended_under_its_hold(self) -> None:
-        os.utime(self.dir / "heartbeat", (time.time() - 600, time.time() - 600))
+        mock.patch.object(ev, "BEAT_STALE_S", 0.0).start()  # an unchanged mtime, whatever the clocks say
         rc, out = self.poll()
         self.assertEqual(rc, 1)
-        self.assertIn("stopped beating", out)
+        self.assertIn("heartbeat has not moved", out)
 
-    def test_a_timeout_kills_the_run(self) -> None:
+    def test_a_timeout_kills_the_run_and_reads_its_last_words(self) -> None:
+        self.writes = [lambda: None, self.append("stopping\n")]
         with mock.patch.object(self.stage, "kill", return_value=True) as kill:
             rc, out = self.poll(timeout=0.01)
         self.assertEqual(rc, ev.TIMED_OUT)
         kill.assert_called_once()
-        self.assertIn("timed out", out)
+        self.assertIn("stopping\n[res] timed out", out)
+
+    def test_a_character_split_across_polls_stays_whole(self) -> None:
+        raw = "\u00e9t\u00e9\n".encode()
+
+        def half(part: bytes) -> Callable[[], None]:
+            def write() -> None:
+                with (self.dir / "log").open("ab") as f:
+                    f.write(part)
+
+            return write
+
+        self.writes = [half(raw[:1]), half(raw[1:]), self.end(0)]
+        self.assertEqual(self.poll(), (0, "\u00e9t\u00e9\n"))
 
     def test_an_unreachable_login_gives_up_without_killing(self) -> None:
         mock.patch.object(self.stage, "_ssh", return_value=subprocess.CompletedProcess([], 255, b"", b"")).start()
@@ -2113,3 +2123,7 @@ class PollRunTest(unittest.TestCase):
         self.assertEqual(rc, 255)
         kill.assert_not_called()
         self.assertFalse(self.stage.dead, "the caller's cleanup still tries to stop it")
+
+
+if __name__ == "__main__":
+    unittest.main()

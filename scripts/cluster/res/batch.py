@@ -197,6 +197,10 @@ def run_batch(
                 done = counts["ok"] + counts["failed"]
             print(f"[res] batch {done}/{len(todo)}: {job.id} {result} on lease {lease} ({minutes:.1f} min)",
                   file=sys.stderr)  # fmt: skip
+            if detach and rc == 255:  # a polled job that lost its login may still hold the card
+                print(f"[res] batch: lost the login during {job.id}; lease {lease}'s worker stops, since its run may"
+                      " still hold the card", file=sys.stderr)  # fmt: skip
+                return
             fails = 0 if rc == 0 else fails + 1
             if fails >= MAX_FAILS_IN_A_ROW:
                 print(f"[res] batch: lease {lease} failed {fails} jobs in a row; its worker stops", file=sys.stderr)

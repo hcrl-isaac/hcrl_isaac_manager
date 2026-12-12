@@ -8,6 +8,7 @@ or a tree of the ``--wt`` repos over it.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import fcntl
 import hashlib
@@ -1783,7 +1784,7 @@ def _kill_local_group(proc: subprocess.Popen) -> bool:
 LEASE_CHECK_S = 60.0  # how often a run looks for a reservation its lease yields to
 POLL_S = 10.0  # how often a polled run (--poll) reads its log and status, one short SSH session each
 POLL_LOST_S = 300.0  # a polled run whose polls all fail this long has lost its login's SSH connection
-BEAT_STALE_S = 120  # a SLURM runner's heartbeat this old, with no status, means its hold ended under it
+BEAT_STALE_S = 120  # a SLURM runner's heartbeat unchanged this long, with no status, means its hold ended under it
 
 
 def lease_notice(lease_id: str, holder: str) -> str:
@@ -1877,31 +1878,43 @@ def poll_run(stage: Stage, timeout: float, stall: float, lease: tuple[str, str] 
         killed, 255 when the login stayed unreachable.
     """
     d = shlex.quote(stage.dir)
-    start = last = checked = ok_at = time.monotonic()
-    off, tail, saw_traceback, said = 0, "", False, ""
-    while True:
+    start = last = checked = ok_at = beat_at = time.monotonic()
+    off, tail, saw_traceback, said, beat = 0, "", False, "", ""
+    utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")  # a character split across two polls stays whole
+
+    def read() -> tuple[str, str] | None:
+        """One poll: print the log's new bytes; return (status, heartbeat mtime), or None when ssh failed."""
+        nonlocal off, last, tail, saw_traceback
         # status before size: once the status is written the log is complete, so this read takes all of it
         cmd = (
             f"s=$(cat {d}/status 2>/dev/null); n=$(stat -c %s {d}/log 2>/dev/null || echo 0); "
-            f"b=$(( $(date +%s) - $(stat -c %Y {d}/heartbeat 2>/dev/null || date +%s) )); "
-            f'echo "$s $n $b"; [ "$n" -gt {off} ] && tail -c +{off + 1} {d}/log | head -c $((n - {off})); true'
+            f"m=$(stat -c %Y {d}/heartbeat 2>/dev/null); "
+            f'echo "$s $n $m"; [ "$n" -gt {off} ] && tail -c +{off + 1} {d}/log | head -c $((n - {off})); true'
         )
         res = stage._ssh(cmd, capture_output=True)
-        now = time.monotonic()
         head, _, body = res.stdout.partition(b"\n")
         fields = head.decode(errors="replace").split(" ")
-        if res.returncode == 0 and len(fields) == 3 and fields[1].isdigit():
+        if res.returncode != 0 or len(fields) != 3 or not fields[1].isdigit():
+            return None
+        body = body[: max(0, int(fields[1]) - off)]
+        if body:
+            off += len(body)
+            last = time.monotonic()
+            text = utf8.decode(body)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            saw_traceback |= TRACEBACK in tail + text  # a marker split across two polls
+            tail = (tail + text)[-len(TRACEBACK) :]
+        return fields[0], fields[2]
+
+    while True:
+        got = read()
+        now = time.monotonic()
+        if got is not None:
             ok_at = now
-            status, size, beat = fields[0], int(fields[1]), int(fields[2] or 0)
-            body = body[: max(0, size - off)]
-            if body:
-                off += len(body)
-                last = now
-                text = body.decode(errors="replace")
-                sys.stdout.write(text)
-                sys.stdout.flush()
-                saw_traceback |= TRACEBACK in tail + text  # a marker split across two polls
-                tail = (tail + text)[-len(TRACEBACK) :]
+            status, mtime = got
+            if mtime != beat:  # the heartbeat's own clock moved; the node's and the login's clocks may differ
+                beat, beat_at = mtime, now
             if status:
                 stage.dead = True
                 rc = int(status) if status.lstrip("-").isdigit() else 1
@@ -1911,10 +1924,10 @@ def poll_run(stage: Stage, timeout: float, stall: float, lease: tuple[str, str] 
                     )
                     return 1
                 return rc
-            if beat > BEAT_STALE_S:
+            if now - beat_at > BEAT_STALE_S:
                 stage.dead = True
-                print(f"[res] the run's runner stopped beating {beat} s ago with no status: its hold or node ended"
-                      " under it", file=sys.stderr)  # fmt: skip
+                print(f"[res] the run's heartbeat has not moved for {now - beat_at:.0f} s and it wrote no status: its"
+                      " hold or node ended under it", file=sys.stderr)  # fmt: skip
                 return 1
         elif now - ok_at > POLL_LOST_S:
             print(f"[res] could not reach {stage.t.ssh} for {POLL_LOST_S / 60:.0f} min; the run may still be going"
@@ -1930,6 +1943,7 @@ def poll_run(stage: Stage, timeout: float, stall: float, lease: tuple[str, str] 
         why = why or ("stalled (no output)" if stall and now - last > stall else "")
         if why:
             gone = stage.kill()
+            read()  # the runner's last words as it stopped
             state = "gone" if gone else "STILL RUNNING, check the card"
             print(f"[res] {why}; killed the run ({state})", file=sys.stderr)
             return TIMED_OUT
