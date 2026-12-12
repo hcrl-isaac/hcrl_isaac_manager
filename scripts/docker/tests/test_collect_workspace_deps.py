@@ -36,5 +36,15 @@ class CatalogueReposTest(unittest.TestCase):
         self.assertEqual(self._repos(False), ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks"])
 
 
+class CollectTest(unittest.TestCase):
+    def test_a_deploy_repos_robot_side_deps_stay_out_of_the_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for repo, dep in (("hcrl_sim2real", "mujoco"), ("booster-deploy", "evdev")):
+                Path(tmp, repo).mkdir()
+                Path(tmp, repo, "pyproject.toml").write_text(f'[project]\nname = "{repo}"\ndependencies = ["{dep}"]\n')
+            found, _ = cd.collect(Path(tmp), ["hcrl_sim2real", "booster-deploy"])
+        self.assertEqual(sorted(found), ["mujoco"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -354,21 +354,17 @@ class TargetTest(unittest.TestCase):
         runner = ev.runner_script(ev.make_target(Pool("a", "ssh", {"user": "u"}), "h", 0), "/s", "x.py", [], [])
         self.assertIn('XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"', runner)
 
-    def test_with_names_a_known_sibling_checkout(self) -> None:
+    def test_with_needs_a_git_checkout_path(self) -> None:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        self.assertEqual(
-            ev.sibling_args([f"booster-deploy={repo}"]), {"booster-deploy": (str(repo), ev.SIBLINGS["booster-deploy"])}
-        )
-        for spec in ("models-repo", f"booster-deploy={repo}/nope", f"other={repo}/nope"):
+        for spec in ("models-repo", f"other={repo}/nope"):
             with self.assertRaises(SystemExit):
                 ev.sibling_args([spec])
 
-    def test_with_ships_any_other_checkout_whole_and_importable(self) -> None:
+    def test_with_ships_a_checkout_found_by_its_variable(self) -> None:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        path, sib = ev.sibling_args([f"fb-adapt.x={repo}"])["fb-adapt.x"]
-        self.assertEqual((path, sib.dirs, sib.env, sib.importable), (str(repo), (), "FB_ADAPT_X_ROOT", True))
+        self.assertEqual(ev.sibling_args([f"fb-adapt.x={repo}"]), {"fb-adapt.x": (str(repo), "FB_ADAPT_X_ROOT")})
 
     def test_with_refuses_a_workspace_repo(self) -> None:
         repo = Path(tempfile.mkdtemp())
@@ -695,6 +691,12 @@ class LocalCodeTest(unittest.TestCase):
         self.assertTrue(code["hcrl_sim2real"].endswith("hcrl_sim2real/worktrees/mjx"))
         self.assertTrue(code["ssti_tasks"].endswith("resources/ssti_tasks"))
         self.assertTrue(ev.local_code(str(self.tmp), "")["hcrl_sim2real"].endswith("resources/hcrl_sim2real"))
+
+    def test_the_deploy_repo_ships_with_its_worktree_in_the_set(self) -> None:
+        self.assertNotIn("booster-deploy", ev.local_code(str(self.tmp), "wt"), "only once the workspace has it")
+        (self.tmp / "resources" / "booster-deploy" / "worktrees" / "wt").mkdir(parents=True)
+        self.assertTrue(ev.local_code(str(self.tmp), "wt")["booster-deploy"].endswith("booster-deploy/worktrees/wt"))
+        self.assertTrue(ev.local_code(str(self.tmp), "")["booster-deploy"].endswith("resources/booster-deploy"))
 
     def test_a_holosoma_worktree_joins_the_set(self) -> None:
         (self.tmp / "resources" / "holosoma" / "worktrees" / "wt").mkdir(parents=True)
@@ -1601,6 +1603,22 @@ class EvalRunTest(Isolated):
         self.assertTrue(cwd.is_dir(), "the work dir is kept after the run")
         cwd2 = next(line.split(" ", 1)[1] for line in out2.splitlines() if line.startswith("CWD "))
         self.assertNotEqual(str(cwd), cwd2, "each run gets its own work dir")
+
+    def test_the_deploy_repo_ships_and_its_variable_points_at_it(self) -> None:
+        deploy = self.tmp / "ws" / "resources" / "booster-deploy"
+        deploy.mkdir()
+        self.script.write_text(
+            "import os\nprint('ROOT', os.environ.get('BOOSTER_DEPLOY_ROOT'))\nprint('PP', os.environ.get('PYTHONPATH'))\n"
+        )
+        rc, out = self._eval("--any")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"ROOT {deploy}", out)
+        pythonpath = next(line for line in out.splitlines() if line.startswith("PP "))
+        self.assertNotIn("booster-deploy", pythonpath, "read through its variable, never imported")
+        self.assertIn("robot_rl", pythonpath)
+        rc, out = self._eval("--any", "--env", "BOOSTER_DEPLOY_ROOT=/mine")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ROOT /mine", out, "an explicit --env wins")
 
     def test_a_repo_script_runs_beside_an_importable_asset_repo(self) -> None:
         """An importable asset repo (ssti_robots) follows the shipped repos on PYTHONPATH; the script's root is still

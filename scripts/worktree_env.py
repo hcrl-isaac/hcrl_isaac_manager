@@ -29,6 +29,9 @@ WT_ONLY_REPOS = ("holosoma",)
 # repo -> its importable package root inside the repo, where that is not the repo root (holosoma's is the
 # retargeting package the workspace installs editable); every other repo imports from its root
 SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting"}
+# robot deployment repos that hcrl_sim2real's deploy sim reads, shipped but never installed or imported: repo -> the
+# variable a run finds it by
+DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
 # a renamed project's old task repo -> its current one: a set's worktree under the old checkout stands in for the new
 LEGACY_REPOS = {f"{old}_tasks": f"{new}_tasks" for old, new in RENAMED_PROJECTS.items()}
 _noted: set[str] = set()

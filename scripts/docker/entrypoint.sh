@@ -14,6 +14,7 @@ fi
 # Workspace package repo roots; data-only repos are skipped.
 if [ -d "$EXT_DIR" ]; then
     for d in "$EXT_DIR"/*/; do
+        [ "$(basename "$d")" = booster-deploy ] && continue  # a deploy repo is read, never imported (DEPLOY_REPOS)
         if [ -d "$d" ] && { [ -f "${d}setup.py" ] || [ -f "${d}pyproject.toml" ]; }; then
             new_pp="${d%/}:${new_pp}"
         fi

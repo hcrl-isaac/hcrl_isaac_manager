@@ -20,6 +20,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from worktree_env import DEPLOY_REPOS
+
 MANAGER_DIR = Path(__file__).resolve().parents[2]
 
 # Packages Isaac Lab's lock installs in the image venv; a PyPI torch would replace its +cu128/+cu130 build.
@@ -118,7 +121,8 @@ def collect(resources: Path, repos: list[str]) -> tuple[dict[str, list[tuple[str
         Mapping of distribution name to (specifier, source repo) pairs, and the set of workspace
         package names to exclude as self-references.
     """
-    directories = [resources / name for name in repos]
+    # the deploy sim stubs a deploy repo's on-robot imports (gamepad, keyboard, SDK), so the image needs none of them
+    directories = [resources / name for name in repos if name not in DEPLOY_REPOS]
     directories += [resources / nested for nested in NESTED_PACKAGES]
 
     workspace_names = set()
