@@ -291,7 +291,7 @@ def free_own_card(
     """``node:job:gpu`` of a free, unleased, unreserved card on another running hold of ``holder``'s, or "".
 
     A hold is ``holder``'s when it is recorded as theirs, whoever else leases cards on it. An unrecorded hold is
-    theirs only when every lease on it is, since another session's free cards there may be that session's plan.
+    theirs only when every lease on it is, since another holder's free cards there may be that holder's plan.
 
     Args:
         t: The cut run's target.

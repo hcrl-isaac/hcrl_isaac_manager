@@ -121,10 +121,15 @@ WATCH_LOG="${STATE_DIR}/watch.log"
 WATCH_PID="${STATE_DIR}/watch.pid"
 POLL_SECONDS="${POLL_SECONDS:-120}"
 
-# SSH multiplexing (mirrors cluster_interface.sh but with a 48h-persistent master).
+# SSH multiplexing: only ensure_master logs in. Every other call goes over its master or fails, because a login
+# with no one at the prompt answers 2FA with an empty code, and TACC counts each one against the token.
 SSH_CONTROL_DIR="${HOME}/.ssh/cm"
-SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=${SSH_CONTROL_DIR}/%C" -o ControlPersist=48h \
-          -o ServerAliveInterval=60 -o ServerAliveCountMax=10 -o TCPKeepAlive=yes -o ConnectTimeout=60)
+SSH_OPTS=(-o ControlMaster=no -o "ControlPath=${SSH_CONTROL_DIR}/%C" -o BatchMode=yes -o ConnectTimeout=60)
+MASTER_OPTS=(-o ControlMaster=auto -o "ControlPath=${SSH_CONTROL_DIR}/%C" -o ControlPersist=48h \
+             -o ServerAliveInterval=60 -o ServerAliveCountMax=10 -o TCPKeepAlive=yes -o ConnectTimeout=60)
+# the hop to a compute node goes over the master too: -J would pass none of these options and log in afresh
+NODE_HOP="ProxyCommand=ssh -o ControlMaster=no -o ControlPath=$(printf %q "$SSH_CONTROL_DIR")/%%C -o BatchMode=yes"
+NODE_HOP+=" -W %h:%p $(printf %q "$CLUSTER_LOGIN")"
 
 mkdir -p "$STATE_DIR" "$SSH_CONTROL_DIR"; chmod 700 "$SSH_CONTROL_DIR" "$STATE_DIR"
 
@@ -133,6 +138,7 @@ mkdir -p "$STATE_DIR" "$SSH_CONTROL_DIR"; chmod 700 "$SSH_CONTROL_DIR" "$STATE_D
 #============================================================================
 log() { echo -e "[cluster_dev] $*"; }
 err() { echo -e "\033[31m[cluster_dev] ERROR: $*\033[0m" >&2; }
+warn() { echo -e "\033[33m[cluster_dev] WARNING: $*\033[0m" >&2; }
 
 state_get() { [ -f "$STATE_FILE" ] && grep -E "^$1=" "$STATE_FILE" | tail -1 | cut -d= -f2- || true; }
 state_set() {  # state_set KEY VALUE  (idempotent upsert)
@@ -147,12 +153,41 @@ master_alive() { ssh "${SSH_OPTS[@]}" -O check "$CLUSTER_LOGIN" >/dev/null 2>&1;
 live_sentinels() { on_login "squeue -u \$USER -h -t RUNNING -n cluster-dev-box -o '%i %N %L' 2>/dev/null" | sort -rn || true; }
 
 ensure_master() {
-    if master_alive; then log "SSH master already open to $CLUSTER_LOGIN."; return 0; fi
+    if master_alive; then log "SSH master already open to $CLUSTER_LOGIN."; data_report_once; return 0; fi
+    if [ ! -t 0 ]; then  # keys alone can still open it: BatchMode never answers a 2FA prompt
+        ssh -fN "${MASTER_OPTS[@]}" -o BatchMode=yes "$CLUSTER_LOGIN" 2>/dev/null && master_alive && { data_report_once; return 0; }
+        err "No SSH master to $CLUSTER_LOGIN and no terminal for its 2FA: run \`pls connect --on ${CLUSTER}\` in one."
+        return 1
+    fi
     log "Opening SSH master to $CLUSTER_LOGIN -- APPROVE THE 2FA PROMPT NOW (one time, if your site uses it)."
     # -f backgrounds only AFTER auth completes, so the 2FA/password prompt is interactive.
-    ssh -fN "${SSH_OPTS[@]}" "$CLUSTER_LOGIN"
+    ssh -fN "${MASTER_OPTS[@]}" "$CLUSTER_LOGIN"
     master_alive && log "Master established (persists 48h, kept warm by keepalives)." \
                  || { err "Master failed to open."; return 1; }
+    data_report_once
+}
+
+# The first command over each new connection (whoever opened it) says which data files the cluster's shared copy
+# has another version of, since every run there loads that copy. Keyed by the master's pid; never fails a command.
+data_report_once() {
+    [ -n "${NO_DATA_REPORT:-}" ] && return 0
+    local pid marker stale
+    pid="$(ssh "${SSH_OPTS[@]}" -O check "$CLUSTER_LOGIN" 2>&1 | sed -nE 's/.*pid=([0-9]+).*/\1/p')"
+    [ -n "$pid" ] || return 0
+    marker="${STATE_DIR}/data_checked.${pid}"
+    [ -e "$marker" ] && return 0
+    if ! stale="$(_stale_data)"; then
+        warn "could not compare the data repos with ${CLUSTER}'s shared copy; run \`pls stage --on ${CLUSTER} data --check\`"
+        return 0
+    fi
+    rm -f "${STATE_DIR}"/data_checked.* && touch "$marker"
+    if [ -n "$stale" ]; then
+        warn "${CLUSTER}'s shared data differs from this workspace's in $(wc -l <<< "$stale") file(s); runs there load the" \
+            "cluster's copy:\n$(sed 's/^/  /' <<< "$stale")\nCheck \`pls jobs --on ${CLUSTER}\` for runs reading them," \
+            "then \`pls stage --on ${CLUSTER} data\` (it adds and overwrites, never deletes)."
+    else
+        log "${CLUSTER}'s shared data matches this workspace's." >&2
+    fi
 }
 
 # Run a command on the cluster login node over the master (no 2FA).
@@ -266,9 +301,8 @@ cmd_watch_loop() {  # internal: poll squeue until RUNNING/terminal, record node
             state_set NODE "$node"; state_set START_TS "$(date -u +%FT%TZ)"
             echo "[$(date -u +%FT%TZ)] job $jobid RUNNING on $node" >> "$WATCH_LOG"
             # Auto-detect q4: can we ssh login->node WITHOUT interactive auth (2FA)?
-            # BatchMode=yes makes ssh fail fast instead of prompting if creds are needed.
-            if [ -n "$node" ] && ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=15 \
-                    -J "$CLUSTER_LOGIN" "${DEV_USER}@${node}" true 2>/dev/null; then
+            if [ -n "$node" ] && ssh -o ConnectTimeout=15 "${SSH_OPTS[@]}" \
+                    -o "$NODE_HOP" "${DEV_USER}@${node}" true 2>/dev/null; then
                 state_set SSH_NODE_OK yes
                 echo "[$(date -u +%FT%TZ)] login->node ssh works passwordlessly -> attach via direct ssh" >> "$WATCH_LOG"
             else
@@ -397,7 +431,7 @@ cmd_attach() {  # interactive shell on the compute node
     require_running
     if [ "$DD_MODE" = "ssh" ]; then
         log "ssh -> ${DD_NODE} (direct, proxied via master). Ctrl-D leaves node; job keeps running."
-        ssh "${SSH_OPTS[@]}" -t -J "$CLUSTER_LOGIN" "${DEV_USER}@${DD_NODE}" "${@:-bash -l}"
+        ssh -t -o ConnectTimeout=60 -o "$NODE_HOP" "${DEV_USER}@${DD_NODE}" "${@:-bash -l}"  # may prompt: someone is here
     else
         log "srun --overlap onto job ${DD_JOBID}'s node (auth-safe). Ctrl-D leaves; job keeps running."
         ssh "${SSH_OPTS[@]}" -t "$CLUSTER_LOGIN" \
@@ -461,7 +495,7 @@ cmd_exec() {  # cluster_dev.sh exec [--detach] [--log FILE] [--tree N] [--own-tm
     if [ -z "$detach" ]; then
         log "[${DD_MODE}] container exec on job ${DD_JOBID}: ${args}"
         if [ "$DD_MODE" = "ssh" ]; then
-            ssh "${SSH_OPTS[@]}" -J "$CLUSTER_LOGIN" "${DEV_USER}@${DD_NODE}" "$nodecmd"
+            ssh "${SSH_OPTS[@]}" -o "$NODE_HOP" "${DEV_USER}@${DD_NODE}" "$nodecmd"
         else
             ssh "${SSH_OPTS[@]}" "$CLUSTER_LOGIN" \
                 "srun --jobid=${DD_JOBID} --overlap ${DEV_SRUN_OPTS} bash -lc $(printf %q "$nodecmd")"
@@ -480,7 +514,7 @@ cmd_exec() {  # cluster_dev.sh exec [--detach] [--log FILE] [--tree N] [--own-tm
     # ssh-mode we keep the detach point on the login node for consistency.
     local inner
     if [ "$DD_MODE" = "ssh" ]; then
-        inner="ssh -J ${CLUSTER_LOGIN} ${DEV_USER}@${DD_NODE} bash -lc $(printf %q "$(printf %q "$nodecmd")")"
+        inner="ssh -o BatchMode=yes ${DEV_USER}@${DD_NODE} bash -lc $(printf %q "$(printf %q "$nodecmd")")"
     else
         inner="srun --jobid=${DD_JOBID} --overlap ${DEV_SRUN_OPTS} bash -lc $(printf %q "$nodecmd")"
     fi

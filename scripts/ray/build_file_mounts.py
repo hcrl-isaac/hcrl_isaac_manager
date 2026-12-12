@@ -22,7 +22,7 @@ CONTAINER_EXT = "/workspace/ext"
 CONTAINER_ISAACLAB = "/workspace/IsaacLab"
 
 sys.path.insert(0, os.path.join(MANAGER_DIR, "scripts"))
-from worktree_env import workspace_repos
+from worktree_env import set_worktree, workspace_repos
 
 
 def _is_package(path: str) -> bool:
@@ -53,10 +53,7 @@ def main() -> None:
     if wt:
         # (source path, repo name): the container path and dedup key are the repo name, since every
         # repo's worktree shares the worktree-set basename
-        resolved = []
-        for c in candidates:
-            wdir = os.path.join(c, "worktrees", wt)
-            resolved.append((wdir if os.path.isdir(wdir) else c, os.path.basename(c)))
+        resolved = [(set_worktree(resources, os.path.basename(c), wt) or c, os.path.basename(c)) for c in candidates]
         if all(src == c for (src, _), c in zip(resolved, candidates, strict=False)):
             raise SystemExit(f"[file_mounts] WT={wt!r} matches no resources/<repo>/worktrees/{wt}")
         candidates = resolved

@@ -140,6 +140,22 @@ class PinTest(unittest.TestCase):
         self.assertEqual(wt, "move-t", "a --wt run relaunches on worktrees at its recorded commits")
         self.assertEqual(tried[0][-1], "abc")
 
+    def test_a_run_recorded_under_a_renamed_task_repo_is_pinned_in_its_successor(self) -> None:
+        ran = {"hhlm_tasks": {"commit": "abc", "dirty": 0}}
+        files = {"wandb_config.yaml": json.dumps({"pls_refs": {"value": {"repos": ran, "tree": "", "wt": ""}}})}
+        tried = []
+        with (
+            mock.patch.object(move, "read_stage", lambda st, rel: files.get(rel)),
+            mock.patch.object(move.ev, "local_workspace", lambda: "/m"),
+            mock.patch.object(
+                move.ev, "local_code", lambda ws, wt: {"fbexplore_tasks": "/m/resources/fbexplore_tasks"}
+            ),
+            mock.patch.object(move.subprocess, "run", lambda cmd, **kw: tried.append(cmd) or mock.Mock(returncode=0)),
+        ):
+            move.pin_code(None, "move-t")
+        self.assertEqual(tried[0][2], "/m/resources/fbexplore_tasks")
+        self.assertEqual(tried[0][-1], "abc")
+
     def test_the_asset_repos_a_run_shipped_are_pinned_with_its_code(self) -> None:
         ran = {"ssti_tasks": {"commit": "abc", "dirty": 0}, "hcrl_robots": {"commit": "def", "dirty": 0}}
         files = {"wandb_config.yaml": json.dumps({"pls_refs": {"value": {"repos": ran, "tree": "", "wt": ""}}})}

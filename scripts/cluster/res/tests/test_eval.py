@@ -354,21 +354,17 @@ class TargetTest(unittest.TestCase):
         runner = ev.runner_script(ev.make_target(Pool("a", "ssh", {"user": "u"}), "h", 0), "/s", "x.py", [], [])
         self.assertIn('XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"', runner)
 
-    def test_with_names_a_known_sibling_checkout(self) -> None:
+    def test_with_needs_a_git_checkout_path(self) -> None:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        self.assertEqual(
-            ev.sibling_args([f"booster-deploy={repo}"]), {"booster-deploy": (str(repo), ev.SIBLINGS["booster-deploy"])}
-        )
-        for spec in ("models-repo", f"booster-deploy={repo}/nope", f"other={repo}/nope"):
+        for spec in ("models-repo", f"other={repo}/nope"):
             with self.assertRaises(SystemExit):
                 ev.sibling_args([spec])
 
-    def test_with_ships_any_other_checkout_whole_and_importable(self) -> None:
+    def test_with_ships_a_checkout_found_by_its_variable(self) -> None:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        path, sib = ev.sibling_args([f"fb-adapt.x={repo}"])["fb-adapt.x"]
-        self.assertEqual((path, sib.dirs, sib.env, sib.importable), (str(repo), (), "FB_ADAPT_X_ROOT", True))
+        self.assertEqual(ev.sibling_args([f"fb-adapt.x={repo}"]), {"fb-adapt.x": (str(repo), "FB_ADAPT_X_ROOT")})
 
     def test_with_refuses_a_workspace_repo(self) -> None:
         repo = Path(tempfile.mkdtemp())
@@ -522,7 +518,7 @@ class SlurmTest(unittest.TestCase):
         t = ev.Target("horizon", "slurm", "c101-035", 1, "u@login", "/w", "/w/artifacts", job="57902", uuid="GPU-ab")
         with mock.patch.object(ev, "profile_value", return_value=""), \
                 mock.patch.object(ev.subprocess, "run", return_value=mock.Mock(returncode=0, stderr="")) as run:  # fmt: skip
-            self.assertIn("legacy-96a4393458", ev.use_tree(t, "legacy-96a4393458"))
+            self.assertIn("legacy-96a4393458", ev.use_tree(t, "legacy-96a4393458")[0])
         remote = run.call_args.args[0][-1]
         self.assertIn("[ -f /w/trees/legacy-96a4393458/.complete ] && touch /w/trees/legacy-96a4393458", remote)
         for rc, msg in ((1, "no complete tree"), (255, "could not reach")):
@@ -532,6 +528,22 @@ class SlurmTest(unittest.TestCase):
                 ev.use_tree(t, "legacy-96a4393458")
         with self.assertRaises(SystemExit):
             ev.use_tree(t, "../etc")
+
+    def test_a_tree_script_is_found_under_its_repos_old_or_new_name(self) -> None:
+        t = ev.Target("horizon", "slurm", "c101-035", 1, "u@login", "/w", "/w/artifacts", job="57902", uuid="GPU-ab")
+        found = mock.Mock(returncode=0, stdout="hhlm_tasks\n", stderr="")
+        with mock.patch.object(ev, "profile_value", return_value=""), \
+                mock.patch.object(ev.subprocess, "run", return_value=found) as run, \
+                contextlib.redirect_stderr(io.StringIO()):  # fmt: skip
+            self.assertEqual(ev.use_tree(t, "old", "fbexplore_tasks", "s.py")[1], "hhlm_tasks")
+        remote = run.call_args.args[0][-1]
+        self.assertTrue(remote.startswith("sh -c "), remote)
+        self.assertIn("/w/trees/old/fbexplore_tasks/s.py", remote)
+        self.assertIn("/w/trees/old/hhlm_tasks/s.py", remote)
+        with mock.patch.object(ev, "profile_value", return_value=""), \
+                mock.patch.object(ev.subprocess, "run", return_value=mock.Mock(returncode=4, stdout="", stderr="")), \
+                self.assertRaisesRegex(SystemExit, "no fbexplore_tasks/s.py"):  # fmt: skip
+            ev.use_tree(t, "old", "fbexplore_tasks", "s.py")
 
     def test_a_staged_tree_id_is_read_from_develop_stage(self) -> None:
         out = "  robot_rl /p abc worktree 123\nRun with: pls run --on amd-rtx --tree res-eval-0123456789 -- <script>\n"
@@ -679,6 +691,12 @@ class LocalCodeTest(unittest.TestCase):
         self.assertTrue(code["hcrl_sim2real"].endswith("hcrl_sim2real/worktrees/mjx"))
         self.assertTrue(code["ssti_tasks"].endswith("resources/ssti_tasks"))
         self.assertTrue(ev.local_code(str(self.tmp), "")["hcrl_sim2real"].endswith("resources/hcrl_sim2real"))
+
+    def test_the_deploy_repo_ships_with_its_worktree_in_the_set(self) -> None:
+        self.assertNotIn("booster-deploy", ev.local_code(str(self.tmp), "wt"), "only once the workspace has it")
+        (self.tmp / "resources" / "booster-deploy" / "worktrees" / "wt").mkdir(parents=True)
+        self.assertTrue(ev.local_code(str(self.tmp), "wt")["booster-deploy"].endswith("booster-deploy/worktrees/wt"))
+        self.assertTrue(ev.local_code(str(self.tmp), "")["booster-deploy"].endswith("resources/booster-deploy"))
 
     def test_a_holosoma_worktree_joins_the_set(self) -> None:
         (self.tmp / "resources" / "holosoma" / "worktrees" / "wt").mkdir(parents=True)
@@ -1355,7 +1373,8 @@ class EvalRunTest(Isolated):
         (ws / "ilab" / "bin").mkdir(parents=True)
         (ws / "ilab" / "bin" / "python").symlink_to(sys.executable)
         (ws / "scripts").mkdir()
-        shutil.copy(RES.parents[1] / "worktree_env.py", ws / "scripts")
+        for name in ("worktree_env.py", "renamed_projects.py"):
+            shutil.copy(RES.parents[1] / name, ws / "scripts")
         for repo in ("hcrl_isaaclab", "robot_rl"):
             (ws / "resources" / repo).mkdir(parents=True)
         self.pool = Pool("local", "local", {"workspace": str(ws), "scratch": str(self.tmp / "scratch")})
@@ -1585,6 +1604,22 @@ class EvalRunTest(Isolated):
         cwd2 = next(line.split(" ", 1)[1] for line in out2.splitlines() if line.startswith("CWD "))
         self.assertNotEqual(str(cwd), cwd2, "each run gets its own work dir")
 
+    def test_the_deploy_repo_ships_and_its_variable_points_at_it(self) -> None:
+        deploy = self.tmp / "ws" / "resources" / "booster-deploy"
+        deploy.mkdir()
+        self.script.write_text(
+            "import os\nprint('ROOT', os.environ.get('BOOSTER_DEPLOY_ROOT'))\nprint('PP', os.environ.get('PYTHONPATH'))\n"
+        )
+        rc, out = self._eval("--any")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"ROOT {deploy}", out)
+        pythonpath = next(line for line in out.splitlines() if line.startswith("PP "))
+        self.assertNotIn("booster-deploy", pythonpath, "read through its variable, never imported")
+        self.assertIn("robot_rl", pythonpath)
+        rc, out = self._eval("--any", "--env", "BOOSTER_DEPLOY_ROOT=/mine")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ROOT /mine", out, "an explicit --env wins")
+
     def test_a_repo_script_runs_beside_an_importable_asset_repo(self) -> None:
         """An importable asset repo (ssti_robots) follows the shipped repos on PYTHONPATH; the script's root is still
         its own repo."""
@@ -1622,6 +1657,22 @@ class EvalRunTest(Isolated):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"FILE {pkg / '__init__.py'}", out)
         self.assertIn(f"holosoma {wt} ", out, "MANIFEST is printed with holosoma's line")
+
+    def test_a_renamed_repos_script_runs_from_its_worktree_in_the_set(self) -> None:
+        resources = self.tmp / "ws" / "resources"
+        (resources / "fbexplore_tasks").mkdir()
+        wt = resources / "hhlm_tasks" / "worktrees" / "feat"
+        (wt / "scripts").mkdir(parents=True)
+        (wt / "scripts" / "x.py").write_text("print('RAN')\n")
+        (self.tmp / "ws" / "gitman.yaml").write_text(
+            "".join(f"- name: {n}\n" for n in ("hcrl_isaaclab", "robot_rl", "fbexplore_tasks"))
+        )
+        self.script = "hhlm_tasks:scripts/x.py"
+        with mock.patch.object(ev, "local_workspace", return_value=str(self.tmp / "ws")):
+            self.assertEqual(ev.local_code(str(self.tmp / "ws"), "feat")["fbexplore_tasks"], str(wt))
+            rc, out = self._eval("--any", "--wt", "feat")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RAN", out)
 
     def test_an_unshipped_repo_script_is_refused_before_a_lease(self) -> None:
         self.script = "nope:scripts/train.py"
@@ -2036,6 +2087,98 @@ class ResolveRootTest(unittest.TestCase):
         with self.probe(1), self.assertRaises(SystemExit) as cm:
             ev.resolve_root(self.t, "isaac3")
         self.assertIn("/var/local/u/isaac3/venv/bin/python", str(cm.exception.code))
+
+
+class PollRunTest(unittest.TestCase):
+    """A polled SLURM run: its stage files read by the real poll command, run locally."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        t = ev.Target(pool="c", kind="slurm", host="n1", gpu=0, ssh="u@login", job="1")
+        self.stage = ev.Stage(t)
+        self.stage.dir = str(self.dir)
+        (self.dir / "heartbeat").touch()
+        self.writes: list[Callable[[], None]] = []  # one stage change after each poll, as the runner would make
+
+        def local(cmd: str, **kw: object) -> subprocess.CompletedProcess:
+            res = subprocess.run(["bash", "-c", cmd], **kw)
+            if self.writes:
+                self.writes.pop(0)()
+            return res
+
+        mock.patch.object(self.stage, "_ssh", side_effect=local).start()
+        mock.patch.object(ev, "POLL_S", 0.0).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def append(self, text: str) -> Callable[[], None]:
+        def write() -> None:
+            with (self.dir / "log").open("a") as f:
+                f.write(text)
+
+        return write
+
+    def end(self, rc: int) -> Callable[[], None]:
+        return lambda: (self.dir / "status").write_text(f"{rc}\n") and None
+
+    def poll(self, timeout: float = 0.0, stall: float = 0.0) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = ev.poll_run(self.stage, timeout, stall)
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_the_log_streams_once_in_order_and_the_status_ends_it(self) -> None:
+        self.writes = [self.append("one\n"), lambda: None, self.append("two\n"), self.end(3)]
+        rc, out = self.poll()
+        self.assertEqual((rc, out), (3, "one\ntwo\n"))
+        self.assertTrue(self.stage.dead)
+
+    def test_a_traceback_split_across_polls_fails_an_exit_0(self) -> None:
+        self.writes = [self.append("Traceback (most rec"), self.append("ent call last):\nboom\n"), self.end(0)]
+        rc, out = self.poll()
+        self.assertEqual(rc, 1)
+        self.assertIn("printed a Python traceback", out)
+
+    def test_a_runner_that_stopped_beating_ended_under_its_hold(self) -> None:
+        mock.patch.object(ev, "BEAT_STALE_S", 0.0).start()  # an unchanged mtime, whatever the clocks say
+        rc, out = self.poll()
+        self.assertEqual(rc, 1)
+        self.assertIn("heartbeat has not moved", out)
+
+    def test_a_timeout_kills_the_run_and_reads_its_last_words(self) -> None:
+        stopping = self.append("stopping\n")  # the runner's words as it stops, whichever poll the timeout follows
+
+        def kill() -> bool:
+            stopping()
+            return True
+
+        with mock.patch.object(self.stage, "kill", side_effect=kill) as kill:
+            rc, out = self.poll(timeout=0.01)
+        self.assertEqual(rc, ev.TIMED_OUT)
+        kill.assert_called_once()
+        self.assertIn("stopping\n[res] timed out", out)
+
+    def test_a_character_split_across_polls_stays_whole(self) -> None:
+        raw = "\u00e9t\u00e9\n".encode()
+
+        def half(part: bytes) -> Callable[[], None]:
+            def write() -> None:
+                with (self.dir / "log").open("ab") as f:
+                    f.write(part)
+
+            return write
+
+        self.writes = [half(raw[:1]), half(raw[1:]), self.end(0)]
+        self.assertEqual(self.poll(), (0, "\u00e9t\u00e9\n"))
+
+    def test_an_unreachable_login_gives_up_without_killing(self) -> None:
+        mock.patch.object(self.stage, "_ssh", return_value=subprocess.CompletedProcess([], 255, b"", b"")).start()
+        mock.patch.object(ev, "POLL_LOST_S", 0.0).start()
+        with mock.patch.object(self.stage, "kill") as kill:
+            rc, _ = self.poll()
+        self.assertEqual(rc, 255)
+        kill.assert_not_called()
+        self.assertFalse(self.stage.dead, "the caller's cleanup still tries to stop it")
 
 
 if __name__ == "__main__":

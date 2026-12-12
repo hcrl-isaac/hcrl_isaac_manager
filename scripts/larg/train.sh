@@ -15,7 +15,7 @@
 #   LARG_NPROC            GPUs for the run (default 1)
 #   CUDA_VISIBLE_DEVICES  physical GPUs to pin the run to (e.g. 2 or 0,1); also tags the run dir
 #   LARG_SCRATCH          per-box scratch for run logs and Kit caches (default /var/local/<login>)
-#   LARG_HOLDER           your session name: lease the pinned cards with `pls res claim` before launching
+#   LARG_HOLDER           your project (or project/thread): lease the pinned cards with `pls res claim` before launching
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/common.sh"
@@ -62,7 +62,7 @@ if [ -n "${LARG_HOLDER:-}" ]; then
   cards=(); for g in ${gpus//,/ }; do cards+=("${host%%.*}:$g"); done
   python3 "$HERE/../cluster/res/res.py" claim "${cards[@]}" --holder "$LARG_HOLDER" --note "$run_name" || exit 1
 else
-  echo "[larg] WARNING: LARG_HOLDER unset, so the run's cards are not leased; other sessions see them only as busy, and its Kit cache starts cold"
+  echo "[larg] WARNING: LARG_HOLDER unset, so the run's cards are not leased; others see them only as busy, and Kit cache starts cold"
 fi
 tag="${task//\//_}_$(date +%Y%m%d-%H%M%S)${gpus:+_gpu${gpus//,/-}}"
 run_dir="$RUNS/$tag"

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import preflight
 from job_args import split_jobs
-from worktree_env import workspace_repos
+from worktree_env import set_worktree, workspace_repos
 
 
 class SplitJobsTest(unittest.TestCase):
@@ -40,21 +40,41 @@ class WorkspaceReposTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
         self.resources = Path(self.dir.name) / "resources"
-        for repo in ("hhlm_tasks", "umrl_tasks", "hcrl_robots"):
+        for repo in ("fbexplore_tasks", "hhlm_tasks", "hcrl_robots"):
             (self.resources / repo).mkdir(parents=True)
 
     def tearDown(self) -> None:
         self.dir.cleanup()
 
     def test_checkouts_missing_from_gitman_are_not_mounted(self) -> None:
-        names = ["hcrl_isaaclab", "robot_rl", "hhlm_tasks", "hcrl_robots"]
+        names = ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks", "hcrl_robots"]
         (self.resources.parent / "gitman.yaml").write_text("".join(f"- name: {n}\n  rev: main\n" for n in names))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(workspace_repos(str(self.resources)), names)
-        self.assertIn("umrl_tasks", err.getvalue())
+        self.assertIn("hhlm_tasks", err.getvalue())
 
     def test_without_gitman_every_checkout_counts(self) -> None:
-        self.assertIn("umrl_tasks", workspace_repos(str(self.resources)))
+        self.assertIn("hhlm_tasks", workspace_repos(str(self.resources)))
+
+    def test_a_set_takes_a_retired_repos_worktree_from_its_old_checkout(self) -> None:
+        names = ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks", "hcrl_robots"]
+        (self.resources.parent / "gitman.yaml").write_text("".join(f"- name: {n}\n" for n in names))
+        old = self.resources / "hhlm_tasks" / "worktrees" / "feat"
+        (old / "hhlm_tasks").mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), str(old))
+        self.assertIn("pre-rename name is hhlm_tasks", err.getvalue())
+        self.assertIn("package is still hhlm_tasks", err.getvalue())
+        self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", ""), "")
+        self.assertEqual(set_worktree(str(self.resources), "hcrl_robots", "feat"), "")
+        new = self.resources / "fbexplore_tasks" / "worktrees" / "feat"
+        new.mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), str(new))
+
+    def test_an_old_checkout_still_in_the_workspace_keeps_its_own_worktree(self) -> None:
+        (self.resources / "hhlm_tasks" / "worktrees" / "feat").mkdir(parents=True)
+        self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), "")
 
 
 class FileMountsTest(unittest.TestCase):
@@ -99,7 +119,7 @@ class SubmitConfigTest(unittest.TestCase):
 class BusyTest(unittest.TestCase):
     JOBS = [
         {"submission_id": "raysubmit_a", "status": "RUNNING", "start_time": 1_700_000_000_000,
-         "metadata": {"user_id": "me", "wt": "bl-fz-kick"}, "entrypoint": "x --task hhlm/T1-Kick-v0 --seed 1"},
+         "metadata": {"user_id": "me", "wt": "bl-fz-kick"}, "entrypoint": "x --task fbexplore/T1-Kick-v0 --seed 1"},
         {"submission_id": "raysubmit_b", "status": "SUCCEEDED", "metadata": {"user_id": "me"}},
         {"submission_id": "raysubmit_c", "status": "PENDING", "metadata": {"user_id": "someone"}},
     ]  # fmt: skip
@@ -127,7 +147,7 @@ class BusyTest(unittest.TestCase):
         rc, err = self._main({})
         self.assertEqual(rc, 1)
         self.assertIn("raysubmit_a RUNNING", err)
-        self.assertIn("--wt bl-fz-kick, task hhlm/T1-Kick-v0", err)
+        self.assertIn("--wt bl-fz-kick, task fbexplore/T1-Kick-v0", err)
         self.assertNotIn("raysubmit_b", err, "a finished job is no obstacle")
         self.assertNotIn("raysubmit_c", err, "another user's job is not this check's business")
 
@@ -164,26 +184,26 @@ class TemplateExcludesTest(unittest.TestCase):
 class PreflightTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
-        root = Path(self.dir.name) / "hhlm_tasks"
+        root = Path(self.dir.name) / "fbexplore_tasks"
         for d in (
-            "hhlm_tasks/policies/fbcpr/t1/bfmzero_a",
-            "hhlm_tasks/policies/fbcpr/t1/bfmzero_a/nested",
-            "hhlm_tasks/policies/cvae/t1/cvae_bfm_x",
-            "hhlm_tasks/agile/crab/style_data",
-            "worktrees/wt/hhlm_tasks/policies/fbcpr/t1/bfmzero_wt",
+            "fbexplore_tasks/policies/fbcpr/t1/bfmzero_a",
+            "fbexplore_tasks/policies/fbcpr/t1/bfmzero_a/nested",
+            "fbexplore_tasks/policies/cvae/t1/cvae_bfm_x",
+            "fbexplore_tasks/agile/crab/style_data",
+            "worktrees/wt/fbexplore_tasks/policies/fbcpr/t1/bfmzero_wt",
             "scripts/bfmzero_not_a_policy",
         ):
             (root / d).mkdir(parents=True)
-        (root / "hhlm_tasks/policies/fbcpr/g1").mkdir(parents=True)
-        (root / "hhlm_tasks/policies/fbcpr/g1/buffer.hdf5").write_bytes(b"x")
-        (root / "hhlm_tasks/mcp/policies").mkdir(parents=True)
-        (root / "hhlm_tasks/mcp/policies/approach.pt").write_bytes(b"x")  # shallow: ships with the code
+        (root / "fbexplore_tasks/policies/fbcpr/g1").mkdir(parents=True)
+        (root / "fbexplore_tasks/policies/fbcpr/g1/buffer.hdf5").write_bytes(b"x")
+        (root / "fbexplore_tasks/mcp/policies").mkdir(parents=True)
+        (root / "fbexplore_tasks/mcp/policies/approach.pt").write_bytes(b"x")  # shallow: ships with the code
         self.root = root
         self.all = [
-            "hhlm_tasks/hhlm_tasks/agile/crab/style_data",
-            "hhlm_tasks/hhlm_tasks/policies/cvae/t1/cvae_bfm_x",
-            "hhlm_tasks/hhlm_tasks/policies/fbcpr/g1/buffer.hdf5",
-            "hhlm_tasks/hhlm_tasks/policies/fbcpr/t1/bfmzero_a",
+            "fbexplore_tasks/fbexplore_tasks/agile/crab/style_data",
+            "fbexplore_tasks/fbexplore_tasks/policies/cvae/t1/cvae_bfm_x",
+            "fbexplore_tasks/fbexplore_tasks/policies/fbcpr/g1/buffer.hdf5",
+            "fbexplore_tasks/fbexplore_tasks/policies/fbcpr/t1/bfmzero_a",
         ]
         self.saved = preflight.mounted_sources, preflight._published_rel_paths
 
@@ -192,10 +212,10 @@ class PreflightTest(unittest.TestCase):
         self.dir.cleanup()
 
     def test_finds_every_exported_policy_and_style_data(self) -> None:
-        self.assertEqual(preflight.artifact_only_dirs(str(self.root), "hhlm_tasks"), self.all)
+        self.assertEqual(preflight.artifact_only_dirs(str(self.root), "fbexplore_tasks"), self.all)
 
     def run_main(self, published: set[str]) -> int:
-        preflight.mounted_sources = lambda wt: [(str(self.root), "hhlm_tasks")]
+        preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
         preflight._published_rel_paths = lambda: published
         try:
             preflight.main()
@@ -210,7 +230,7 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(self.run_main(set(self.all[:-1])), 1)
 
     def test_unreadable_wandb_warns_and_passes(self) -> None:
-        preflight.mounted_sources = lambda wt: [(str(self.root), "hhlm_tasks")]
+        preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
 
         def boom() -> set[str]:
             raise RuntimeError("no network")

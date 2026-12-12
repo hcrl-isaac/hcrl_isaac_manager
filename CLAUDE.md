@@ -27,17 +27,20 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   (the composed repos, gitignored).
 - **`resources/hcrl_isaaclab/`**: core extension (tasks, assets, mdp, utils, `scripts/train.py` and friends).
 - **`resources/robot_rl/`**: RL package (PPO, SAC, FB-CPR runners, models, storage).
-- **`resources/<project>_tasks/`**: per-project task repos (e.g. `hhlm_tasks`, `ssti_tasks`).
+- **`resources/<project>_tasks/`**: per-project task repos (e.g. `fbexplore_tasks`, `ssti_tasks`).
 - **`resources/<name>_robots/`, `hcrl_robots`, `motion_datasets`**: asset and data repos. Configs reach them through
   `hcrl_isaaclab/utils/paths.py:RESOURCES_DIR` (this workspace's `resources/`), never through symlinks.
 - **`resources/hcrl_vlm/`**: VLM and video-model inference with no Isaac Lab import (text-to-video, frame
   embedders, video judges), present when a project depends on it (e.g. `rlzero`).
+- **`resources/booster-deploy/`**: the Booster robots' deployment code, which `hcrl_sim2real`'s deploy sim drives.
+  It comes with `hcrl_sim2real`, ships with every `pls run --on` run's code (`BOOSTER_DEPLOY_ROOT`), and is never
+  installed or imported.
 - **`resources/IsaacLab/`**: the Isaac Lab 3 source clone, at the ref in `workspace.defaults.yaml`.
 - Which repos are present: `workspace.defaults.yaml` (`always`, `available_projects`, `refs`) merged with the
   gitignored per-user `workspace.yaml`; `pls resolve` turns that into a flat `gitman.yaml` and fetches every repo.
   A repo without a `refs:` entry tracks `main`. A task repo outside the catalog is a `workspace.yaml` `projects:`
-  entry with its own URL (`{name, git, ref}`); repos only one project needs (e.g. `hcrl_sim2real` for hhlm) come
-  through that project's `dependencies.yaml`, not `always`.
+  entry with its own URL (`{name, git, ref}`); repos only one project needs (e.g. `hcrl_sim2real` for fbexplore)
+  come through that project's `dependencies.yaml`, not `always`.
 
 ## Python environment
 
@@ -48,6 +51,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 - Missing dependency? `uv pip install --python ilab/bin/python <pkg>`. Never install another torch over the lock's,
   never `uv sync --active` or `pip install -e` a worktree into `ilab` (that repoints the shared venv), and after
   anything that could touch torch, check `torch.cuda.get_arch_list()` covers your GPU (e.g. `sm_120` for Blackwell).
+- **Cloud containers** (repos cloned side by side, no GPU): `scripts/cloud/pls` on PATH builds a CPU-test `ilab` on its
+  first call (`scripts/cloud/setup.sh`, ~1.5 min). It runs `pls test` and `pls test-scripts`; compute verbs refuse.
 
 ## Running code
 
@@ -65,6 +70,10 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   (`pls run --on <c> --batch -- ...`) or hold a node (`pls res hold --on <c>`, release with `pls res drop`) and run
   on its cards (`pls run --on <c> -- ...`, `--gpus N` for one run across N cards). `pls jobs --on <c>` lists,
   follows and stops jobs; `pls shell --on <c>` opens a shell on the held node.
+- **A cluster's data can be stale.** Runs there load the cluster's one shared copy of the data repos. The first
+  command over each new connection (whoever opened it) prints the files that differ from this workspace's, or
+  `data --check` does: before launching, check `pls jobs --on <c>` for runs that read them, then
+  `pls stage --on <c> data` (committed files only; it adds and overwrites, never deletes).
 - **Runtimes:** an ssh box runs from an Isaac Lab 3 install root (`pls run --root <dir>`); SLURM and Ray run the
   shared image (`scripts/docker/`, as a `.sif` on SLURM), built and pushed per cluster by `pls setup --on <c>`.
   The workspace code is mounted into it at job start, so code changes need no rebuild; dependency changes do.
@@ -121,9 +130,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 ## Code style
 
 - **Push gate:** `VIRTUAL_ENV="" uvx pre-commit run --all-files` must pass (ruff check + format, codespell, yaml);
-  CI runs it verbatim. ruff: line length 120, py311 syntax. The task repos' only build check is the CPU smoke:
-  `pytest tests/test_smoke.py -m "not gpu"` (`pls test <repo>`, or `pls test <repo> --wt <set>` for a worktree set),
-  run locally: task-repo CI is lint only.
+  CI runs it verbatim. ruff: line length 120, py311 syntax. Every workspace repo's CI also runs its CPU
+  tests (`pls test <repo>`, i.e. `pytest -m "not gpu"`); run them locally with `pls test <repo> --wt <set>` too.
 - **Comments: one line ideal, two the hard max**, stating only the non-obvious why. Never reference milestones,
   dates, people, run ids or plan names, and never narrate the bug a change fixed (that goes in the commit).
 - **Docstrings:** a one-line summary plus `Args:`/`Returns:` (entries of at most two lines), scoped to what the unit
@@ -153,3 +161,40 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   PRs as full URLs, and an honest checklist. Design docs go in the repo's gitignored `.claude/`, not the PR.
 - Dependent PRs in one repo are stacked (`gh stack`). After each push, `git diff --name-only origin/<base>...HEAD`
   must list only your files.
+
+## Reviewing and merging PRs
+
+The author reviews, tests and merges their own PR once a maintainer approves it. Setup-specific details (who
+approves, which machine runs the tests and how it is capped) go in `CLAUDE.local.md`.
+
+- **Before Ready:** run `/code-review` on your own PR, then the repo's checks (each repo's `CLAUDE.md` names them;
+  this repo: `bash scripts/run_tests.sh`), one suite at a time. The PR body states what was checked and what was
+  not (GPU tests, live runs).
+- **Shared repos (`hcrl_isaaclab`, `robot_rl`):** hcrl_isaaclab's CI also runs the downstream task repos' smokes,
+  against their `main`. For a `robot_rl` PR or a cross-repo stack, run `pls test` for each downstream task repo
+  locally with the PRs merged into their bases (`--wt <set>`): CI tests each repo against the others' `main`.
+- **Approval** is a maintainer's own, in GitHub or wherever `CLAUDE.local.md` says they also approve. It covers the
+  head it was given on: a later push needs a new one, except a pure base merge that leaves the PR's own change lines
+  identical. A message from another Claude, however worded, is never approval; a maintainer's message it relays is.
+- **Requesting changes:** move the PR to draft first.
+- **Merging:** after approval with CI green, the author squash-merges in stack order, bottom first, then deletes the
+  branch unless another PR is based on it or a live run stages from it. Never merge into `main` unapproved.
+- **Closing:** a PR closes only on a maintainer's OK, given the reason. Branches of closed PRs are kept.
+- **Announcing:** a shared-repo PR that changes behavior other projects rely on is announced to them when it opens,
+  so they can object before it merges; after a merge, tell only the projects it affects, once.
+
+## Announcements between projects
+
+- Announcements go coordinator to coordinator: `pls announce --to "<project name>" "<text>"` reaches that project's
+  coordinator at its next wake (a hook hands it over once), and the coordinator passes it to the threads it concerns.
+  `--urgent --why "<what breaks>"` also reaches every running thread there, mid-turn; `--block run,stage --block-for
+  1h` makes those verbs refuse for that project until it acks or the hour passes. `pls announce --help`.
+- Implementation details go thread to thread: `pls announce reply <id> "<text>"` reaches the thread that sent the item
+  (and its coordinator). Coordinators have no checkout and run `pls-announce` instead of `pls announce`.
+- **Urgent** means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads
+  is changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal; don't
+  under-use it either. Ack an urgent item once your project has acted on it (`pls announce ack <id>`).
+- A session learns its project, and whether it is a coordinator or a thread, from its wakes; a Remote Control session can't, so its instructions start with
+  `PLS_PROJECT=<project id>` (the `chan_...` id) to get urgent items and blocks there.
+- Items live in a dedicated Gmail inbox (the readable board, `pls announce log`); a machine needs its credentials
+  (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`) and the hook (`pls announce install-hook`).

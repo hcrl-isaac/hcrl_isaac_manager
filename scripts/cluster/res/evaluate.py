@@ -8,6 +8,7 @@ or a tree of the ``--wt`` repos over it.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import fcntl
 import hashlib
@@ -532,55 +533,33 @@ def lfs_pointers(src: str) -> list[str]:
 TOOL_REPOS = ("hcrl_sim2real",)  # package repos outside the worktree set that runs (and --venv tools) import
 
 
-@dataclass(frozen=True)
-class Sibling:
-    """A repo beside the workspace (not under resources/) that a run can ask for with ``--with``."""
-
-    path: str  # default checkout, ~ expanded
-    # the top-level dirs shipped (a deploy repo's models/ stay behind); () ships every tracked file
-    dirs: tuple[str, ...]
-    env: str  # the variable the run finds it by
-    importable: bool = False  # its root goes on PYTHONPATH
-
-
-SIBLINGS = {"booster-deploy": Sibling("~/booster-deploy", ("configs", "src"), "BOOSTER_DEPLOY_ROOT")}
-
-
-def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, Sibling]]:
-    """``--with <repo>[=<path>]`` -> repo name -> (local checkout, how it ships), checked to be a git checkout.
-
-    A repo not in ``SIBLINGS`` needs its path, ships every tracked file, goes on PYTHONPATH and is found by
-    ``<REPO>_ROOT``.
+def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
+    """``--with <repo>=<path>`` -> repo name -> (local checkout, the ``<REPO>_ROOT`` variable the run finds it by).
 
     Args:
         specs: The ``--with`` values.
         workspace: The workspace's repo names, refused here (another checkout of one goes through ``--wt``).
 
     Returns:
-        Repo name -> (absolute local path, its ``Sibling``).
+        Repo name -> (absolute local path, its variable).
     """
     found = {}
     for spec in specs:
         name, _, path = spec.partition("=")
         if name in workspace:  # its imports would still resolve to the staged workspace copy
             sys.exit(f"[res] --with {spec}: {name} is a workspace repo; run another checkout of it with --wt")
-        sib = SIBLINGS.get(name)
-        if sib is None:
-            if not path:
-                sys.exit(
-                    f"[res] --with {spec}: give its checkout as {name}=<path> (known by default: {', '.join(SIBLINGS)})"
-                )
-            sib = Sibling(path, (), f"{re.sub(r'[^A-Za-z0-9]', '_', name).upper()}_ROOT", importable=True)
-        path = os.path.abspath(os.path.expanduser(path or sib.path))
+        if not path:
+            sys.exit(f"[res] --with {spec}: give its checkout as {name}=<path>")
+        path = os.path.abspath(os.path.expanduser(path))
         if not os.path.isdir(os.path.join(path, ".git")) and not os.path.isfile(os.path.join(path, ".git")):
             sys.exit(f"[res] --with {spec}: {path} is not a git checkout")
-        found[name] = (path, sib)
+        found[name] = (path, f"{re.sub(r'[^A-Za-z0-9]', '_', name).upper()}_ROOT")
     return found
 
 
 def local_code(workspace: str, wt: str) -> dict[str, str]:
-    """The package repos a run imports (core, RL package, ``*_tasks``, ``TOOL_REPOS``, and a ``WT_ONLY_REPOS`` repo
-    the set has a worktree of), as worktree-set or main checkout paths.
+    """The repos a run ships as code (core, RL package, ``*_tasks``, ``TOOL_REPOS``, ``DEPLOY_REPOS``, and a
+    ``WT_ONLY_REPOS`` repo the set has a worktree of), as worktree-set or main checkout paths.
 
     Args:
         workspace: Manager checkout whose resources/ holds the repos.
@@ -590,17 +569,17 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
         Repo name -> path; asset repos (``*_robots``) are left to the target's own copies.
     """
     wenv = _worktree_env()
-    workspace_repos, WT_ONLY_REPOS = wenv.workspace_repos, wenv.WT_ONLY_REPOS
+    workspace_repos, WT_ONLY_REPOS, DEPLOY_REPOS = wenv.workspace_repos, wenv.WT_ONLY_REPOS, wenv.DEPLOY_REPOS
 
     resources = os.path.join(workspace, "resources")
     code, overridden = {}, False
-    for repo in [*workspace_repos(resources), *TOOL_REPOS]:
+    for repo in [*workspace_repos(resources), *TOOL_REPOS, *DEPLOY_REPOS]:
         main = os.path.join(resources, repo)
         if repo.endswith("_robots") or not os.path.isdir(main):
             continue
-        wdir = os.path.join(main, "worktrees", wt) if wt else ""
-        overridden |= bool(wdir) and os.path.isdir(wdir)
-        code[repo] = wdir if wdir and os.path.isdir(wdir) else main
+        wdir = wenv.set_worktree(resources, repo, wt)
+        overridden |= bool(wdir)
+        code[repo] = wdir or main
     for repo in WT_ONLY_REPOS:  # without its worktree in the set, the target's own install is imported
         wdir = os.path.join(resources, repo, "worktrees", wt) if wt else ""
         if wdir and os.path.isdir(wdir):
@@ -1030,28 +1009,40 @@ TREE_KEEP_DAYS = 14  # an unused res-eval tree older than this is removed when a
 SNAPSHOT_RW_DIRS = ("logs", "outputs", "wandb")
 
 
-def use_tree(t: Target, tree: str) -> str:
+def use_tree(t: Target, tree: str, repo: str = "", rel: str = "") -> tuple[str, str]:
     """Check that an already-staged code tree is complete on the cluster and mark it used, for ``--tree``.
 
     Args:
         t: The SLURM target.
         tree: The tree id (``develop stage``'s name, e.g. ``legacy-96a4393458``).
+        repo: A ``<repo>:<rel>`` script's repo, checked in the tree under its current or pre-rename name.
+        rel: That script's path within the repo.
 
     Returns:
-        The MANIFEST line for the tree.
+        The MANIFEST line for the tree, and the name ``repo`` has in it.
     """
     if not re.fullmatch(r"[\w.-]+", tree):
         sys.exit(f"[res] --tree {tree!r}: a tree id is letters, digits, . _ -")
     q = shlex.quote
     path = f"{profile_value(t.pool, 'CLUSTER_TREES_DIR') or f'{t.workspace}/trees'}/{tree}"
     # touched as a reused tree is (its mtime is its last use), so a concurrent prune keeps it
-    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, f"[ -f {q(path)}/.complete ] && touch {q(path)}"],
-                           capture_output=True, text=True)  # fmt: skip
+    cmd = f"[ -f {q(path)}/.complete ] && touch {q(path)}"
+    if repo:  # a tree staged before a rename holds the repo under its old name
+        legacy = _worktree_env().LEGACY_REPOS
+        names = [repo, *([legacy[repo]] if repo in legacy else []), *(o for o, n in legacy.items() if n == repo)]
+        found = "; ".join(f"[ -f {q(f'{path}/{n}/{rel}')} ] && echo {q(n)} && exit 0" for n in dict.fromkeys(names))
+        cmd = f"{{ {cmd}; }} || exit 1; {found}; exit 4"
+    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, f"sh -c {q(cmd)}"], capture_output=True, text=True)
     if check.returncode == 255:
         sys.exit(f"[res] could not reach {t.pool} to check the code tree: {check.stderr.strip()[:200]}")
+    if check.returncode == 4:
+        sys.exit(f"[res] --tree {tree}: no {repo}/{rel} in {path} on {t.pool}")
     if check.returncode != 0:
         sys.exit(f"[res] --tree {tree}: no complete tree at {path} on {t.pool} (`pls stage --on {t.pool} list`)")
-    return f"code: staged tree {tree} on {t.pool} (as staged; nothing shipped from here)"
+    named = check.stdout.strip().splitlines()[-1] if repo and check.stdout.strip() else repo
+    if named != repo:
+        print(f"[res] --tree {tree}: {repo}:{rel} runs from its {named} (the tree's name for it)", file=sys.stderr)
+    return f"code: staged tree {tree} on {t.pool} (as staged; nothing shipped from here)", named
 
 
 def stage_tree(t: Target, code: dict[str, str], data: dict[str, str] | None = None) -> str:
@@ -1421,7 +1412,7 @@ class Stage:
             return dest
         return self.put(src, f"ckpt/{name}/{os.path.basename(src)}")
 
-    def snapshot(self, repo: str, src: str, outputs: bool = True, only: tuple[str, ...] = ()) -> tuple[str, str]:
+    def snapshot(self, repo: str, src: str, outputs: bool = True) -> tuple[str, str]:
         """Bring one repo to an ssh target as a read-only ``<scratch>/res-eval/code/<repo>-<fingerprint>``.
 
         Args:
@@ -1429,7 +1420,6 @@ class Stage:
             src: Local checkout or worktree.
             outputs: Link the repo's run-output dirs to the box workspace's copy (package repos; never data repos,
                 whose workspace copy may not exist).
-            only: Ship just these top-level dirs (the snapshot is named after them too).
 
         Returns:
             The snapshot path and the repo's line for the stage MANIFEST.
@@ -1437,8 +1427,7 @@ class Stage:
         q = shlex.quote
         fp, desc = code_fingerprint(src)
         root = f"{self.t.scratch}/res-eval/code"
-        name = f"{repo}.{'+'.join(only)}" if only else repo
-        snap = f"{root}/{name}-{fp}"
+        snap = f"{root}/{repo}-{fp}"
         line = f"{repo} {src} {desc} -> {snap}"
 
         # run output a repo writes inside itself (logs/, outputs/, wandb/) lands in the box workspace's copy of that
@@ -1464,7 +1453,7 @@ class Stage:
             return snap, line
         part = f"{snap}.partial.{uuid.uuid4().hex[:6]}"
         prev = self._ssh(
-            f"ls -1dt {q(root)}/{name}-*/.complete 2>/dev/null | head -1", capture_output=True, text=True
+            f"ls -1dt {q(root)}/{repo}-*/.complete 2>/dev/null | head -1", capture_output=True, text=True
         ).stdout.strip()
         links = [f"--link-dest={os.path.dirname(prev)}/"] if prev else []
         print(f"[res] uploading {repo} ({desc}) -> {self.t.host}:{snap}", file=sys.stderr)
@@ -1473,8 +1462,7 @@ class Stage:
             self._ssh(f"mkdir -p {q(part)}")
             ssh = self._rsync_ssh()
             cmd = ["rsync", "-rlp", "--checksum", "-s", "--from0", "--files-from=-", *links, "-e", ssh, f"{src}/"]
-            files = [f for f in code_files(src) if not only or f.split(b"/")[0].decode() in only]
-            if subprocess.run([*cmd, f"{self.t.ssh}:{part}/"], input=b"\0".join(files)).returncode != 0:
+            if subprocess.run([*cmd, f"{self.t.ssh}:{part}/"], input=b"\0".join(code_files(src))).returncode != 0:
                 sys.exit(f"[res] could not upload {repo} to {self.t.host}")
             finish = (
                 f"{rw(q(part))} touch {q(part)}/.complete && chmod -R a-w {q(part)} && "
@@ -1781,6 +1769,9 @@ def _kill_local_group(proc: subprocess.Popen) -> bool:
 
 
 LEASE_CHECK_S = 60.0  # how often a run looks for a reservation its lease yields to
+POLL_S = 10.0  # how often a polled run (--poll) reads its log and status, one short SSH session each
+POLL_LOST_S = 300.0  # a polled run whose polls all fail this long has lost its login's SSH connection
+BEAT_STALE_S = 120  # a SLURM runner's heartbeat unchanged this long, with no status, means its hold ended under it
 
 
 def lease_notice(lease_id: str, holder: str) -> str:
@@ -1858,6 +1849,92 @@ def run(stage: Stage, argv: list[str], timeout: float, stall: float, lease: tupl
         print("[res] the script exited 0 but printed a Python traceback; reporting failure", file=sys.stderr)
         return 1
     return rc
+
+
+def poll_run(stage: Stage, timeout: float, stall: float, lease: tuple[str, str] = ("", "")) -> int:
+    """Follow a detached SLURM run by polling its log and status, so it holds no SSH session between polls.
+
+    Args:
+        stage: The stage whose runner was started detached.
+        timeout: Seconds before the run is killed (0 = none).
+        stall: Seconds without output before the run is killed (0 = none).
+        lease: (lease id, holder) of the card, to announce a reservation or move notice in the output.
+
+    Returns:
+        As ``run``: the script's exit status, 1 for a traceback with status 0 or a runner that died, 124 when it was
+        killed, 255 when the login stayed unreachable.
+    """
+    d = shlex.quote(stage.dir)
+    start = last = checked = ok_at = beat_at = time.monotonic()
+    off, tail, saw_traceback, said, beat = 0, "", False, "", ""
+    utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")  # a character split across two polls stays whole
+
+    def read() -> tuple[str, str] | None:
+        """One poll: print the log's new bytes; return (status, heartbeat mtime), or None when ssh failed."""
+        nonlocal off, last, tail, saw_traceback
+        # status before size: once the status is written the log is complete, so this read takes all of it
+        cmd = (
+            f"s=$(cat {d}/status 2>/dev/null); n=$(stat -c %s {d}/log 2>/dev/null || echo 0); "
+            f"m=$(stat -c %Y {d}/heartbeat 2>/dev/null); "
+            f'echo "$s $n $m"; [ "$n" -gt {off} ] && tail -c +{off + 1} {d}/log | head -c $((n - {off})); true'
+        )
+        res = stage._ssh(cmd, capture_output=True)
+        head, _, body = res.stdout.partition(b"\n")
+        fields = head.decode(errors="replace").split(" ")
+        if res.returncode != 0 or len(fields) != 3 or not fields[1].isdigit():
+            return None
+        body = body[: max(0, int(fields[1]) - off)]
+        if body:
+            off += len(body)
+            last = time.monotonic()
+            text = utf8.decode(body)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            saw_traceback |= TRACEBACK in tail + text  # a marker split across two polls
+            tail = (tail + text)[-len(TRACEBACK) :]
+        return fields[0], fields[2]
+
+    while True:
+        got = read()
+        now = time.monotonic()
+        if got is not None:
+            ok_at = now
+            status, mtime = got
+            if mtime != beat:  # the heartbeat's own clock moved; the node's and the login's clocks may differ
+                beat, beat_at = mtime, now
+            if status:
+                stage.dead = True
+                rc = int(status) if status.lstrip("-").isdigit() else 1
+                if rc == 0 and saw_traceback:
+                    print(
+                        "[res] the script exited 0 but printed a Python traceback; reporting failure", file=sys.stderr
+                    )
+                    return 1
+                return rc
+            if now - beat_at > BEAT_STALE_S:
+                stage.dead = True
+                print(f"[res] the run's heartbeat has not moved for {now - beat_at:.0f} s and it wrote no status: its"
+                      " hold or node ended under it", file=sys.stderr)  # fmt: skip
+                return 1
+        elif now - ok_at > POLL_LOST_S:
+            print(f"[res] could not reach {stage.t.ssh} for {POLL_LOST_S / 60:.0f} min; the run may still be going"
+                  f" in {stage.dir}", file=sys.stderr)  # fmt: skip
+            return 255
+        if lease[0] and now - checked >= LEASE_CHECK_S:
+            checked = now
+            notice = lease_notice(*lease)
+            if notice and notice.split(":")[0] != said.split(":")[0]:  # each kind of notice once
+                print(notice, file=sys.stderr, flush=True)
+            said = notice or said
+        why = "timed out" if timeout and now - start > timeout else ""
+        why = why or ("stalled (no output)" if stall and now - last > stall else "")
+        if why:
+            gone = stage.kill()
+            read()  # the runner's last words as it stopped
+            state = "gone" if gone else "STILL RUNNING, check the card"
+            print(f"[res] {why}; killed the run ({state})", file=sys.stderr)
+            return TIMED_OUT
+        time.sleep(POLL_S)
 
 
 def slurm_profile(report_pool: str, job: str, pools: list[Pool]) -> Pool:
@@ -2008,12 +2085,16 @@ def _takes_launcher_args(path: str) -> bool:
         return False
 
 
-def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | None = None) -> tuple[str, str]:
+def _repo_script(
+    spec: str, wt: str, siblings: dict[str, tuple[str, str]] | None = None, tree: str = ""
+) -> tuple[str, str]:
     """``(repo, path)`` for a ``<repo>:<path>`` script inside a shipped package repo, else ``("", "")``.
 
     Args:
         spec: The script argument.
         wt: The worktree set, which decides where the file is checked.
+        siblings: The ``--with`` repos, which ship too.
+        tree: A staged tree the run uses, whose own copy ``use_tree`` checks instead.
 
     Returns:
         The repo and the path within it; exits when the repo is not shipped or the file is missing.
@@ -2021,7 +2102,14 @@ def _repo_script(spec: str, wt: str, siblings: dict[str, tuple[str, Sibling]] | 
     if os.path.exists(spec) or ":" not in spec:
         return "", ""
     repo, _, rel = spec.partition(":")
+    if tree and repo not in (siblings or {}):
+        if not re.fullmatch(r"[\w.-]+", repo) or not rel or rel.startswith("/") or ".." in rel.split("/"):
+            sys.exit(f"[res] {spec}: give <repo>:<path within the repo>")
+        return repo, rel
     code = {**local_code(local_workspace(), wt), **{n: src for n, (src, _) in (siblings or {}).items()}}
+    if repo not in code and (new := _worktree_env().LEGACY_REPOS.get(repo)) in code:
+        print(f"[res] {spec}: {repo} is now {new}", file=sys.stderr)
+        repo = new
     if repo not in code:
         sys.exit(f"[res] {spec}: {repo} is not a shipped repo ({', '.join(code)})")
     if not os.path.isfile(os.path.join(code[repo], rel)):
@@ -2382,7 +2470,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     if args.cmd:  # a command line, run as given on the card: nothing to check or ship but the code
         repo, rel, script = "", "", args.script
     else:
-        repo, rel = _repo_script(args.script, args.wt, siblings)
+        repo, rel = _repo_script(args.script, args.wt, siblings, args.tree)
         script = os.path.abspath(args.script) if not repo else rel
         if not repo and not os.path.isfile(script):
             sys.exit(f"[res] no script {args.script}")
@@ -2390,7 +2478,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     if repo in siblings:
         local_file = os.path.join(siblings[repo][0], rel)
     else:
-        local_file = script if not repo else os.path.join(local_code(local_workspace(), args.wt)[repo], rel)
+        shipped = local_code(local_workspace(), args.wt)  # a --tree script's repo may be only in the tree
+        local_file = script if not repo else os.path.join(shipped[repo], rel) if repo in shipped else ""
     launcher = not args.cmd and _takes_launcher_args(local_file)
     if args.lease and "," in args.lease:
         sys.exit("[res] several leases (lease:A,B) run a job list: add --jobs FILE --out DIR")
@@ -2400,7 +2489,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         sys.exit("[res] --venv builds a venv and --root uses an install root's: pass one")
     env = parse_env(args.env or [])
     refs = parse_checkpoints(args.checkpoint or [])
-    if clash := sorted(set(env) & {sib.env for _, sib in siblings.values()}):
+    if clash := sorted(set(env) & {var for _, var in siblings.values()}):
         sys.exit(f"[res] --env {', '.join(clash)} and --with both set it; --with points it at the shipped copy")
     if args.wt and not args.tree and not args.allow_dirty and (dirty := dirty_worktrees(local_workspace(), args.wt)):
         sys.exit(
@@ -2487,7 +2576,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     # a run on a lease another run may hold too: note it there, so that run's end does not release the card under it
     joins = sorted(reused | ({args.lease} if args.lease and not args.cpus else set()))
     _set_joined(joins, add=True)
-    rc, stage, detached, staging, slot = 1, None, False, None, None
+    rc, stage, detached, staging, slot, polled = 1, None, False, None, None, False
     handlers = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         if pool is None:  # inside the try, so a refusal still releases the lease
@@ -2521,24 +2610,37 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.tree:  # an already-staged tree, every repo as it was staged
             if t.kind != "slurm":
                 sys.exit("[res] --tree runs in a cluster's staged code tree: a SLURM card (box cards ship --wt)")
-            pythonpath, manifest, stage.tree = [], [use_tree(t, args.tree)], args.tree
+            line, named = use_tree(t, args.tree, *((repo, rel) if repo and repo not in siblings else ()))
+            pythonpath, manifest, stage.tree, repo = [], [line], args.tree, named or repo
         else:
             code = local_code(source, args.wt)
+            deploy = {dep: var for dep, var in _worktree_env().DEPLOY_REPOS.items() if dep in code}
+            for dep in deploy if t.kind != "local" else ():  # only a deploy-sim run needs it, so it warns
+                if pointers := lfs_pointers(code[dep]):
+                    print(
+                        f"[res] WARNING: {dep} at {code[dep]} has {len(pointers)} git-lfs pointer(s), not content"
+                        f" ({', '.join(pointers[:3])}): a deploy sim cannot load them; run `git lfs pull` there",
+                        file=sys.stderr,
+                    )
             pythonpath, manifest = stage.sync_code(
                 code, local_data(source, args.wt), args.root or "", args.cluster_assets
             )
+            roots = dict(zip(code, pythonpath[: len(code)], strict=True))
+            # found through its variable (an ssh snapshot is not beside hcrl_sim2real's), never imported
+            for dep, var in deploy.items():
+                env.setdefault(var, roots[dep])
+            pythonpath = [p for p in pythonpath if p not in {roots[dep] for dep in deploy}]
         with_paths = []  # the --with repos a SLURM container imports, after its own tree
-        for name, (src, sib) in siblings.items():  # a sibling repo, found through its variable (and PYTHONPATH)
+        for name, (src, var) in siblings.items():  # a sibling repo, found through its variable and PYTHONPATH
             if t.kind == "local":
-                env[sib.env] = src
-                manifest.append(f"{name} {src} {_describe(src)} (in place, {sib.env})")
+                env[var] = src
+                manifest.append(f"{name} {src} {_describe(src)} (in place, {var})")
             else:  # a SLURM snapshot sits on the cluster's scratch, which its container sees under artifacts/
-                snap, line = stage.snapshot(name, src, outputs=False, only=sib.dirs)
-                env[sib.env] = container_path(t, snap)
-                manifest.append(f"{line} ({', '.join(sib.dirs) + ' only, ' if sib.dirs else ''}{sib.env})")
-            if sib.importable:
-                pythonpath.append(container_path(t, env[sib.env]))
-                with_paths.append(env[sib.env])
+                snap, line = stage.snapshot(name, src, outputs=False)
+                env[var] = container_path(t, snap)
+                manifest.append(f"{line} ({var})")
+            pythonpath.append(container_path(t, env[var]))
+            with_paths.append(env[var])
         if args.root:
             manifest.append(f"python {args.root}/venv (--root)")
         if args.allow_dirty:
@@ -2559,11 +2661,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.cmd:  # from the box workspace (its manager root), or the run's work dir in a SLURM container
             target_script, cwd = "", work if t.kind == "slurm" else ""
         elif repo in siblings:  # a --with repo's own file, from the run's work dir
-            target_script, cwd = f"{container_path(t, env[siblings[repo][1].env])}/{rel}", work
+            target_script, cwd = f"{container_path(t, env[siblings[repo][1]])}/{rel}", work
         elif repo:  # run the shipped repo's own file, from its root, so its sibling imports resolve
-            # the shipped repos lead pythonpath, each at its package root; importable asset repos (ssti_robots) follow
-            entries = dict(zip(code, pythonpath[: len(code)], strict=True)) if not args.tree else {}
-            root = f"/workspace/ext/{repo}" if args.tree else _worktree_env().repo_root(entries[repo], repo)
+            root = f"/workspace/ext/{repo}" if args.tree else _worktree_env().repo_root(roots[repo], repo)
             target_script, cwd = f"{root}/{rel}", work
         else:
             put = stage.put(script, os.path.basename(script), mode=0o644)
@@ -2630,6 +2730,15 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             elif wants_async_recorder(args, script, run_args):
                 print(f"[res] NO RECORDER yet: --no-watch arms none; `pls run --watch --holder {args.holder}` arms"
                       " it once the run trains", file=sys.stderr)  # fmt: skip
+        elif args.poll and t.kind == "slurm":  # started detached, then followed with no session held between polls
+            stage.start_detached(fill_checkpoints(run_args, paths))
+            polled = True
+            slot.release()
+            print(f"[res] running {os.path.basename(script)} on {t.where} (stage {stage.dir}), its log read every"
+                  f" {POLL_S:.0f} s", file=sys.stderr)  # fmt: skip
+            held = taken.id if taken is not None else args.lease or ""
+            stall = DEFAULT_STALL_S if args.stall is None else args.stall
+            rc = poll_run(stage, args.timeout, stall, (held, args.holder))
         else:
             print(f"[res] running {os.path.basename(script)} on {t.where} (stage {stage.dir})", file=sys.stderr)
             held = taken.id if taken is not None else args.lease or ""
@@ -2651,7 +2760,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if detached:  # the run owns its stage and lease now
             sys.exit(rc)
         gone = True
-        if stage is not None and stage.proc is not None and not stage.dead:
+        if stage is not None and (stage.proc is not None or polled) and not stage.dead:
             gone = stage.kill()
             print(f"[res] stopped the run ({'gone' if gone else 'STILL RUNNING, check the card'})", file=sys.stderr)
         if stage is not None:
@@ -2714,6 +2823,8 @@ def parser() -> argparse.ArgumentParser:
     )
     ev.add_argument("--no-recorder", action="store_true", help="--detach: arm no async recorder for an async train run")
     ev.add_argument("--cmd", action="store_true", help=argparse.SUPPRESS)  # script + its args are a command line
+    # a SLURM run started detached and followed by polling, so it holds no SSH session (`--jobs --detach` sets it)
+    ev.add_argument("--poll", action="store_true", help=argparse.SUPPRESS)
     # the card selectors and --wt come from `pls run --on/--wt` (see `pls run --help`), so they are not listed here
     ev.add_argument("--on", help=argparse.SUPPRESS)  # host:gpu, host:job:gpu, or local:<gpu>
     ev.add_argument("--any", action="store_true", help=argparse.SUPPRESS)
@@ -2728,14 +2839,14 @@ def parser() -> argparse.ArgumentParser:
     ev.add_argument(
         "--share-mine",
         action="store_true",
-        help="like --share, but only beside your own processes (another of your sessions' runs), never another user's",
+        help="like --share, but only beside your own processes (another of your own runs), never another user's",
     )
     ev.add_argument(
         "--share-recorders",
         action="store_true",
         help="like --share-mine, but only on cards that hold nothing but recorders (never a training run)",
     )
-    ev.add_argument("--holder", required=True, help="your session name")
+    ev.add_argument("--holder", required=True, help="your holder name")
     ev.add_argument(
         "--wait",
         nargs="?",
@@ -2754,10 +2865,9 @@ def parser() -> argparse.ArgumentParser:
         "--with",
         dest="with_",
         action="append",
-        metavar="REPO[=PATH]",
-        help=f"ship a repo beside the workspace and point its variable at it ({', '.join(SIBLINGS)}: default path"
-        " ~/<repo>); any other git checkout as NAME=PATH ships whole, on PYTHONPATH, as <NAME>_ROOT, and runs its"
-        " scripts as NAME:<path> (repeatable). On a SLURM card the run sees only the container's mounts: data it"
+        metavar="NAME=PATH",
+        help="ship a git checkout beside the workspace whole, on PYTHONPATH, as <NAME>_ROOT, and run its scripts as"
+        " NAME:<path> (repeatable). On a SLURM card the run sees only the container's mounts: data it"
         " reads must sit under the cluster's artifacts dir (the container's /workspace/artifacts)",
     )
     ev.add_argument(
@@ -2802,7 +2912,8 @@ def parser() -> argparse.ArgumentParser:
         "--jobs",
         metavar="FILE",
         help="run the script once per job (JSON array or lines of {id, args, checkpoint, env}) across the leases"
-        " lease:A,B,...: one worker per card, a job's args after the common ones",
+        " lease:A,B,...: one worker per card, a job's args after the common ones. With --detach, each SLURM job"
+        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions",
     )
     ev.add_argument("--out", metavar="DIR", help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok)")
     ev.add_argument(
@@ -2865,7 +2976,7 @@ def main(argv: list[str] | None = None) -> None:
             prog="pls run --watch", description="watch detached runs again (after their launching shell ended)"
         )
         wp.add_argument("--watch", nargs="*", default=[], metavar="LEASE", help="leases to watch (default: all yours)")
-        wp.add_argument("--holder", required=True, help="your session name (must match the leases)")
+        wp.add_argument("--holder", required=True, help="your holder name (must match the leases)")
         wa = wp.parse_args(argv)
         pools = res.load_pools()
         with ls.locked_store() as leases:
@@ -2907,7 +3018,7 @@ def main(argv: list[str] | None = None) -> None:
             help="the lease the detached run holds; bare --stop with --stage and --on stops a run no lease records",
         )
         sp.add_argument("--on", default="", help="with a bare --stop: the SLURM cluster or ssh box the stage is on")
-        sp.add_argument("--holder", required=True, help="your session name (must match the lease)")
+        sp.add_argument("--holder", required=True, help="your holder name (must match the lease)")
         sp.add_argument(
             "--stage", default="", help="stop only this run (its stage id, e.g. 75c9b10f); the lease keeps the others"
         )
@@ -2931,11 +3042,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.jobs:
         import batch
 
-        if not args.lease or args.on or args.any or args.detach or not args.out:
-            sys.exit("[res] --jobs runs on held cards: --on lease:A,B,... and --out DIR (no --any, --detach)")
+        if not args.lease or args.on or args.any or not args.out:
+            sys.exit("[res] --jobs runs on held cards: --on lease:A,B,... and --out DIR (no --any)")
         pre = argv[: argv.index("--")] if "--" in argv else argv
         pre = pre[:-1] if pre and pre[-1] == args.script else pre  # the script comes after the shared options
-        sys.exit(batch.run_batch(pre, args.lease.split(","), args.jobs, args.out, args.script, args.script_args))
+        leases = args.lease.split(",")
+        sys.exit(batch.run_batch(pre, leases, args.jobs, args.out, args.script, args.script_args, args.detach))
     try:
         pools = res.load_pools()
     except Exception as exc:  # a broken inventory must say so, not print a traceback

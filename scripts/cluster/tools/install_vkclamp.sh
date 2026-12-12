@@ -12,7 +12,7 @@ source "$env_file"
 # the layer is built on this x86 machine, so aarch64 nodes cannot load it
 [ "${CLUSTER_ARCH:-amd64}" = amd64 ] || { echo "[vkclamp] $cluster is ${CLUSTER_ARCH}: the layer is x86-only"; exit 1; }
 dest="${CLUSTER_VKCLAMP_DIR:-${CLUSTER_SIF_PATH}/vkclamp}"
-ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm/%C" -o ControlPersist=48h -o ConnectTimeout=60)
+ssh_opts=(-o ControlMaster=no -o "ControlPath=$HOME/.ssh/cm/%C" -o BatchMode=yes -o ConnectTimeout=60)
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 bash "$HERE/../../vulkan/install_clamp_layer.sh" "$build" /opt/vkclamp >/dev/null

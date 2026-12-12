@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sync the minimal Isaac Lab 3.0 tree set (no venvs, no logs) to SSH_HOST:ROOT/resources.
-# usage: deploy.sh SSH_HOST ROOT [TASK_REPO ...]   (task repos under resources/; default hhlm_tasks when present;
+# usage: deploy.sh SSH_HOST ROOT [TASK_REPO ...]   (task repos under resources/; default fbexplore_tasks when present;
 #        extra rsync/ssh args via RSYNC_RSH)
 # then build its venv on the host: bash ROOT/resources/isaac3/root/remote_setup.sh ROOT. The copies of
 # hcrl_isaaclab, robot_rl, the task repos and hcrl_robots/t1 exist only for the venv's editable installs (their
@@ -14,7 +14,7 @@ for t in "$@"; do
   [ -d "$R/$t" ] || { echo "[deploy] no repo resources/$t" >&2; exit 1; }
   TASKS+=("$R/$t")
 done
-[ $# -gt 0 ] || [ ! -d "$R/hhlm_tasks" ] || TASKS=("$R/hhlm_tasks")
+[ $# -gt 0 ] || [ ! -d "$R/fbexplore_tasks" ] || TASKS=("$R/fbexplore_tasks")
 ssh ${SSH_OPTS:-} $HOST "mkdir -p $ROOT/resources/hcrl_robots"
 # a repo's worktrees and session state never ship: they can dwarf the repo
 EX=(--exclude=.venv --exclude=.git --exclude=__pycache__ --exclude=logs --exclude=runs --exclude=outputs --exclude='*.egg-info'

@@ -53,7 +53,7 @@ _push_data() {  # _push_data [SET [keep]] : from the SET's worktree of a data re
         fi
         [ -d "$src" ] || continue
         # a file left as its Git LFS pointer (not fetched here) would overwrite the cluster's real copy
-        skip="$(_lfs_pointers "$src")"
+        skip="$(_lfs_pointers "$src"; _untracked "$src")"
         if [ ${#only[@]} -gt 0 ]; then
             # a branch's changed file under an existing name stays the cluster's old copy: its run would load that. A
             # checksum catches a same-size retrain; rsync hashes only the set's own files that match a cluster file's size
@@ -75,11 +75,19 @@ _push_data() {  # _push_data [SET [keep]] : from the SET's worktree of a data re
 _data_rsync() {  # _data_rsync REPO SRC SKIP [RSYNC_OPTS...] : the training files of SRC onto the cluster's shared copy
     local repo="$1" src="$2" skip="$3"
     shift 3
-    rsync -rlpt "$@" --exclude-from=<(printf '%s' "$skip") --exclude='/worktrees/' \
+    # no -l: a local symlink (an untracked pointer to a path only this machine has) would replace the cluster's own
+    rsync -rpt --no-links "$@" --exclude-from=<(printf '%s' "$skip") --exclude='/worktrees/' \
         --include='*/' --include='*.pt' --include='*.arena.json' --include='*.courts.json' \
         --include='*.manifest.json' --exclude='*' --prune-empty-dirs -e "ssh ${SSH_OPTS[*]}" \
         --rsync-path="mkdir -p $(printf %q "${REMOTE_ISAACLAB_DIR}/resources/${repo}") && rsync" \
         "${src}/" "${CLUSTER_LOGIN}:${REMOTE_ISAACLAB_DIR}/resources/${repo}/"
+}
+
+_untracked() {  # _untracked DIR -> rsync patterns for the files git does not track there: data ships only if committed
+    # DIR must be its own checkout: inside another repo (the manager), every file would read as untracked
+    [ "$(git -C "$1" rev-parse --show-toplevel 2> /dev/null)" = "$(cd "$1" && pwd -P)" ] || return 0
+    git -C "$1" ls-files --others -z 2> /dev/null | while IFS= read -r -d '' f; do printf '/%s\n' "$f"; done
+    return 0
 }
 
 _lfs_pointers() {  # _lfs_pointers DIR -> rsync patterns (one per line) for the small files that are Git LFS pointers
@@ -103,7 +111,7 @@ _stale_data() {
     for repo in "${TREE_DATA_REPOS[@]}"; do
         src="${LOCAL_ISAACLAB_DIR}/resources/${repo}"
         [ -d "$src" ] || continue
-        skip="$(_lfs_pointers "$src")"
+        skip="$(_lfs_pointers "$src"; _untracked "$src")"
         maybe="$(set -o pipefail; _data_rsync "$repo" "$src" "$skip" -n --out-format='%i %n' | sed -nE 's/^<f[^+]{9} //p')" || return 1
         [ -n "$maybe" ] || continue
         (set -o pipefail; printf '%s\n' "$maybe" | rsync -n --checksum --out-format='%i %n' --files-from=- \
@@ -114,6 +122,7 @@ _stale_data() {
 
 cmd_data() {  # data [--check | --wt SET [--keep-existing]] : add the data repos' new files to the cluster's shared copy
     local set="" keep=""
+    NO_DATA_REPORT=1  # this command compares or pushes the data itself
     case "${1:-}" in
         "") ;;
         --check)

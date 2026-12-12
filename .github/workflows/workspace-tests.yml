@@ -1,0 +1,97 @@
+name: workspace-tests
+
+# CPU tests of a workspace repo, called from that repo's CI: builds the ilab venv as `pls setup` does (Isaac Lab 3
+# kit-less, from its uv lock) over the caller's checkout and its siblings, then runs `pls test` on each repo named.
+on:
+  workflow_call:
+    inputs:
+      repo:
+        description: The calling repo, checked out at the commit under test.
+        required: true
+        type: string
+      siblings:
+        description: Other workspace repos the tests import, checked out at main.
+        required: false
+        type: string
+        default: "hcrl_isaaclab robot_rl hcrl_robots"
+      test:
+        description: Repos whose CPU tests run, in order (default the calling repo).
+        required: false
+        type: string
+        default: ""
+      manager_ref:
+        description: The manager ref whose install recipe builds the venv.
+        required: false
+        type: string
+        default: main
+    secrets:
+      read_token:
+        description: A token that can read the workspace's private repos.
+        required: true
+
+jobs:
+  cpu-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Free disk space
+        # the lock's CUDA torch stack needs ~10 GB installed; the hosted image leaves ~14 GB free
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          repository: hcrl-isaac/hcrl_isaac_manager
+          ref: ${{ inputs.manager_ref }}
+          path: manager
+
+      - uses: actions/checkout@v4
+        with:
+          path: manager/resources/${{ inputs.repo }}
+
+      - name: Check out sibling repos
+        env:
+          TOKEN: ${{ secrets.read_token }}
+          SIBLINGS: ${{ inputs.siblings }}
+          SELF: ${{ inputs.repo }}
+        run: |
+          for name in $SIBLINGS; do
+            [ "$name" = "$SELF" ] && continue
+            GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 \
+              "https://x-access-token:${TOKEN}@github.com/hcrl-isaac/${name}.git" "manager/resources/${name}"
+            git -C "manager/resources/${name}" log -1 --format="${name} %h %s"
+          done
+
+      - name: Check out Isaac Lab
+        working-directory: manager
+        run: |
+          ref=$(python3 -c "import yaml; print(yaml.safe_load(open('workspace.defaults.yaml'))['isaaclab']['ref'])")
+          git clone -q --depth 1 --branch "$ref" https://github.com/isaac-sim/IsaacLab.git resources/IsaacLab
+          printf 'isaaclab:\n  mode: source\n' > workspace.yaml
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          prune-cache: false
+          cache-dependency-glob: manager/resources/IsaacLab/uv.lock
+
+      - name: Build the ilab venv
+        working-directory: manager
+        shell: bash  # pipefail, so a failed install() fails the step through tee
+        run: |
+          uv venv --relocatable --python 3.12 ilab
+          uv pip install --python ilab/bin/python -e .
+          ilab/bin/python -c "from hcrl_cli.workspace import install; install()" 2>&1 | tee install.log
+          ! grep -q "these installs failed" install.log
+
+      - name: CPU tests
+        working-directory: manager
+        env:
+          REPOS: ${{ inputs.test || inputs.repo }}
+        run: |
+          status=0
+          for name in $REPOS; do
+            echo "::group::pls test $name"
+            ilab/bin/pls test "$name" tests -ra || status=1
+            echo "::endgroup::"
+          done
+          exit $status

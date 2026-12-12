@@ -66,7 +66,11 @@ class Answer:
 OWN = {"name": "foo", "git": "https://github.com/someone/foo_tasks.git", "ref": "main"}
 CATALOG = {
     "org": "hcrl-isaac",
-    "available_projects": [{"name": "ssti", "default": True}, {"name": "hhlm", "default": True}, {"name": "mbrl"}],
+    "available_projects": [
+        {"name": "ssti", "default": True},
+        {"name": "fbexplore", "default": True},
+        {"name": "mbrl"},
+    ],
 }
 
 
@@ -88,30 +92,34 @@ class SelectionTest(unittest.TestCase):
             return cw._prompt(CATALOG, current), offered
 
     def test_the_picker_keeps_an_own_repo_entry_and_the_files_other_keys(self) -> None:
-        current = {"projects": ["hhlm", OWN], "refs": {"hhlm_tasks": "feat/x"}, "isaaclab": {"mode": "none"}}
+        current = {
+            "projects": ["fbexplore", OWN],
+            "refs": {"fbexplore_tasks": "feat/x"},
+            "isaaclab": {"mode": "none"},
+        }
         picked, offered = self._pick(current)
-        self.assertEqual(picked["projects"], ["hhlm", OWN])
-        self.assertEqual(picked["refs"], {"hhlm_tasks": "feat/x"})
+        self.assertEqual(picked["projects"], ["fbexplore", OWN])
+        self.assertEqual(picked["refs"], {"fbexplore_tasks": "feat/x"})
         self.assertEqual(picked["isaaclab"], {"mode": "none"})
         foo = next(c for c in offered if c.value == "foo")
         self.assertTrue(foo.checked)
         self.assertIn(OWN["git"], foo.title)
 
     def test_an_own_repo_entry_replaces_the_catalog_project_of_its_name(self) -> None:
-        fork = {**OWN, "name": "hhlm"}
+        fork = {**OWN, "name": "fbexplore"}
         picked, offered = self._pick({"projects": [fork]})
-        self.assertEqual([c.value for c in offered].count("hhlm"), 1)
+        self.assertEqual([c.value for c in offered].count("fbexplore"), 1)
         self.assertEqual(picked["projects"], [fork])
 
     def test_unticking_an_own_repo_drops_it(self) -> None:
-        picked, _ = self._pick({"projects": ["hhlm", OWN]}, keep=["hhlm"])
-        self.assertEqual(picked["projects"], ["hhlm"])
+        picked, _ = self._pick({"projects": ["fbexplore", OWN]}, keep=["fbexplore"])
+        self.assertEqual(picked["projects"], ["fbexplore"])
 
     def test_a_new_user_gets_only_the_default_projects_they_can_read(self) -> None:
         out = io.StringIO()
-        with mock.patch.object(cw, "reachable", lambda url, _ref: "hhlm" in url), contextlib.redirect_stdout(out):
+        with mock.patch.object(cw, "reachable", lambda url, _ref: "fbexplore" in url), contextlib.redirect_stdout(out):
             selection = cw._default_selection(CATALOG)
-        self.assertEqual(selection["projects"], ["hhlm"])
+        self.assertEqual(selection["projects"], ["fbexplore"])
         self.assertIn("leaving out default project 'ssti': no read access to git@github.com:hcrl-isaac/ssti_tasks.git",
                       out.getvalue())  # fmt: skip
 
@@ -122,7 +130,21 @@ class SelectionTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             migrated = cw._migrate_renamed({"projects": ["umrl", OWN]})
-        self.assertEqual(migrated["projects"], ["hhlm", OWN])
+            hhlm = cw._migrate_renamed({"projects": ["hhlm", OWN], "refs": {"hhlm_tasks": "feat/x"}})
+        self.assertEqual(migrated["projects"], ["fbexplore", OWN])
+        self.assertEqual(hhlm["projects"], ["fbexplore", OWN])
+        self.assertEqual(hhlm["refs"], {"fbexplore_tasks": "feat/x"})
+
+    def test_two_old_names_merge_and_a_pin_under_the_new_name_wins(self) -> None:
+        with (
+            mock.patch.object(cw, "OUT", mock.Mock()),
+            mock.patch.object(cw.yaml, "safe_dump", lambda *_a, **_k: "", create=True),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            refs = {"hhlm_tasks": "feat/old", "fbexplore_tasks": "feat/new"}
+            migrated = cw._migrate_renamed({"projects": ["umrl", "hhlm"], "refs": refs})
+        self.assertEqual(migrated["projects"], ["fbexplore"])
+        self.assertEqual(migrated["refs"], {"fbexplore_tasks": "feat/new"})
 
 
 if __name__ == "__main__":

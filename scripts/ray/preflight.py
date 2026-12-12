@@ -60,14 +60,9 @@ def artifact_only_dirs(src: str, repo: str) -> list[str]:
 
 def mounted_sources(wt: str) -> list[tuple[str, str]]:
     """(source path, repo) for every workspace repo, using ``resources/<repo>/worktrees/<wt>`` where it exists."""
-    from worktree_env import workspace_repos
+    from worktree_env import set_worktree, workspace_repos
 
-    out = []
-    for repo in workspace_repos(RESOURCES):
-        base = os.path.join(RESOURCES, repo)
-        wdir = os.path.join(base, "worktrees", wt) if wt else ""
-        out.append((wdir if wt and os.path.isdir(wdir) else base, repo))
-    return out
+    return [(set_worktree(RESOURCES, r, wt) or os.path.join(RESOURCES, r), r) for r in workspace_repos(RESOURCES)]
 
 
 def _artifacts_module() -> ModuleType:

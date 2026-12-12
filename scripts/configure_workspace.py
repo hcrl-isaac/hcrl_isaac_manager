@@ -93,9 +93,12 @@ def _migrate_renamed(current: dict) -> dict:
     notes += [f"refs pin {o}_tasks -> {n}_tasks" for o, n in RENAMED_PROJECTS.items() if f"{o}_tasks" in refs]
     if not notes:
         return current
-    current["projects"] = [RENAMED_PROJECTS[p] if p in renamed else p for p in projects]
-    if refs:
-        current["refs"] = {_renamed_repo(k): v for k, v in refs.items()}
+    migrated = [RENAMED_PROJECTS[p] if p in renamed else p for p in projects]
+    current["projects"] = [p for i, p in enumerate(migrated) if p not in migrated[:i]]
+    if refs:  # a pin already under the new name wins over one under an old name
+        current["refs"] = {
+            _renamed_repo(k): v for k, v in refs.items() if k == _renamed_repo(k) or _renamed_repo(k) not in refs
+        }
     OUT.write_text(_HEADER + yaml.safe_dump(current, sort_keys=False))
     print(f"[configure] renamed in {OUT.name}: {'; '.join(notes)}")
     return current
