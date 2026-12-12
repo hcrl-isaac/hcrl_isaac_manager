@@ -2128,8 +2128,13 @@ class PollRunTest(unittest.TestCase):
         self.assertIn("heartbeat has not moved", out)
 
     def test_a_timeout_kills_the_run_and_reads_its_last_words(self) -> None:
-        self.writes = [lambda: None, self.append("stopping\n")]
-        with mock.patch.object(self.stage, "kill", return_value=True) as kill:
+        stopping = self.append("stopping\n")  # the runner's words as it stops, whichever poll the timeout follows
+
+        def kill() -> bool:
+            stopping()
+            return True
+
+        with mock.patch.object(self.stage, "kill", side_effect=kill) as kill:
             rc, out = self.poll(timeout=0.01)
         self.assertEqual(rc, ev.TIMED_OUT)
         kill.assert_called_once()
