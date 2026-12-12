@@ -192,6 +192,6 @@ approves, which machine runs the tests and how it is capped) go in `CLAUDE.local
   is changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal; don't
   under-use it either. Ack an urgent item once your project has acted on it (`pls announce ack <id>`).
 - A session learns its project, and whether it is a coordinator or a thread, from its wakes; a Remote Control session can't, so its instructions start with
-  `PLS_PROJECT=<project id>` (the `chan_...` id) to get deliveries and blocks there.
+  `PLS_PROJECT=<project id>` (the `chan_...` id) to get urgent items and blocks there.
 - Items live in a dedicated Gmail inbox (the readable board, `pls announce log`); a machine needs its credentials
   (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`) and the hook (`pls announce install-hook`).
