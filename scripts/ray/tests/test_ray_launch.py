@@ -56,7 +56,9 @@ class WorkspaceReposTest(unittest.TestCase):
     def test_without_gitman_every_checkout_counts(self) -> None:
         self.assertIn("hhlm_tasks", workspace_repos(str(self.resources)))
 
-    def test_a_set_takes_a_renamed_repos_worktree_from_its_old_checkout(self) -> None:
+    def test_a_set_takes_a_retired_repos_worktree_from_its_old_checkout(self) -> None:
+        names = ["hcrl_isaaclab", "robot_rl", "fbexplore_tasks", "hcrl_robots"]
+        (self.resources.parent / "gitman.yaml").write_text("".join(f"- name: {n}\n" for n in names))
         old = self.resources / "hhlm_tasks" / "worktrees" / "feat"
         (old / "hhlm_tasks").mkdir(parents=True)
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -65,12 +67,14 @@ class WorkspaceReposTest(unittest.TestCase):
         self.assertIn("package is still hhlm_tasks", err.getvalue())
         self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", ""), "")
         self.assertEqual(set_worktree(str(self.resources), "hcrl_robots", "feat"), "")
+        new = self.resources / "fbexplore_tasks" / "worktrees" / "feat"
+        new.mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), str(new))
 
-    def test_a_set_with_worktrees_in_both_the_old_and_new_checkout_is_refused(self) -> None:
-        for repo in ("hhlm_tasks", "fbexplore_tasks"):
-            (self.resources / repo / "worktrees" / "feat").mkdir(parents=True)
-        with self.assertRaisesRegex(SystemExit, "keep one"):
-            set_worktree(str(self.resources), "fbexplore_tasks", "feat")
+    def test_an_old_checkout_still_in_the_workspace_keeps_its_own_worktree(self) -> None:
+        (self.resources / "hhlm_tasks" / "worktrees" / "feat").mkdir(parents=True)
+        self.assertEqual(set_worktree(str(self.resources), "fbexplore_tasks", "feat"), "")
 
 
 class FileMountsTest(unittest.TestCase):

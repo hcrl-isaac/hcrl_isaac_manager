@@ -1053,7 +1053,7 @@ def use_tree(t: Target, tree: str, repo: str = "", rel: str = "") -> tuple[str, 
         names = [repo, *([legacy[repo]] if repo in legacy else []), *(o for o, n in legacy.items() if n == repo)]
         found = "; ".join(f"[ -f {q(f'{path}/{n}/{rel}')} ] && echo {q(n)} && exit 0" for n in dict.fromkeys(names))
         cmd = f"{{ {cmd}; }} || exit 1; {found}; exit 4"
-    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True, text=True)
+    check = subprocess.run([SSH, *t.ssh_opts, t.ssh, f"sh -c {q(cmd)}"], capture_output=True, text=True)
     if check.returncode == 255:
         sys.exit(f"[res] could not reach {t.pool} to check the code tree: {check.stderr.strip()[:200]}")
     if check.returncode == 4:
@@ -2038,8 +2038,8 @@ def _repo_script(
         return "", ""
     repo, _, rel = spec.partition(":")
     if tree and repo not in (siblings or {}):
-        if not re.fullmatch(r"[\w.-]+", repo):
-            sys.exit(f"[res] {spec}: a repo name is letters, digits, . _ -")
+        if not re.fullmatch(r"[\w.-]+", repo) or not rel or rel.startswith("/") or ".." in rel.split("/"):
+            sys.exit(f"[res] {spec}: give <repo>:<path within the repo>")
         return repo, rel
     code = {**local_code(local_workspace(), wt), **{n: src for n, (src, _) in (siblings or {}).items()}}
     if repo not in code and (new := _worktree_env().LEGACY_REPOS.get(repo)) in code:
@@ -2543,8 +2543,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.tree:  # an already-staged tree, every repo as it was staged
             if t.kind != "slurm":
                 sys.exit("[res] --tree runs in a cluster's staged code tree: a SLURM card (box cards ship --wt)")
-            line, repo = use_tree(t, args.tree, *((repo, rel) if repo and repo not in siblings else ()))
-            pythonpath, manifest, stage.tree = [], [line], args.tree
+            line, named = use_tree(t, args.tree, *((repo, rel) if repo and repo not in siblings else ()))
+            pythonpath, manifest, stage.tree, repo = [], [line], args.tree, named or repo
         else:
             code = local_code(source, args.wt)
             pythonpath, manifest = stage.sync_code(

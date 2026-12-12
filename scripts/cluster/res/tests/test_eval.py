@@ -541,6 +541,7 @@ class SlurmTest(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):  # fmt: skip
             self.assertEqual(ev.use_tree(t, "old", "fbexplore_tasks", "s.py")[1], "hhlm_tasks")
         remote = run.call_args.args[0][-1]
+        self.assertTrue(remote.startswith("sh -c "), remote)
         self.assertIn("/w/trees/old/fbexplore_tasks/s.py", remote)
         self.assertIn("/w/trees/old/hhlm_tasks/s.py", remote)
         with mock.patch.object(ev, "profile_value", return_value=""), \

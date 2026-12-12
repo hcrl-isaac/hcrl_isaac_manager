@@ -86,18 +86,20 @@ def set_worktree(resources: str, repo: str, name: str) -> str:
         name: Worktree-set name, or empty for none.
 
     Returns:
-        The worktree path, or "" when the set has none; exits when both the old and the new checkout have one.
+        The worktree path, or "" when the set has none. An old checkout counts only once ``gitman.yaml`` drops it.
     """
     if not name:
         return ""
-    names = [repo, *(old for old, new in LEGACY_REPOS.items() if new == repo)]
-    found = [d for r in names if os.path.isdir(d := os.path.join(resources, r, "worktrees", name))]
-    if len(found) > 1:
-        raise SystemExit(f"[worktree] {name}: {repo} has a worktree in each of {', '.join(found)}; keep one")
+    listed = _gitman_names(os.path.join(os.path.dirname(os.path.abspath(resources)), "gitman.yaml"))
+    retired = [old for old, new in LEGACY_REPOS.items() if new == repo and listed is not None and old not in listed]
+    found = [d for r in (repo, *retired) if os.path.isdir(d := os.path.join(resources, r, "worktrees", name))]
     if not found:
         return ""
     wt = found[0]
     old = os.path.basename(os.path.dirname(os.path.dirname(wt)))
+    if len(found) > 1 and found[1] not in _noted:
+        _noted.add(found[1])
+        print(f"[worktree] {name}: {repo} from {wt}, not the retired {found[1]}", file=sys.stderr)
     if old != repo and wt not in _noted:
         _noted.add(wt)
         note = f"[worktree] {name}: {repo} from {wt} (its checkout's pre-rename name is {old})"

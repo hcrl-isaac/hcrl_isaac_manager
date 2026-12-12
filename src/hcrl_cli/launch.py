@@ -204,14 +204,13 @@ def _resources_view(wt: str, resources: str, paths: dict[str, str]) -> str:
 def _here(argv: list[str], wt: str, command: bool) -> None:
     """This machine, with the ilab venv; ``wt`` routes PYTHONPATH (and repo files) to a worktree set."""
     sys.path.insert(0, str(ROOT / "scripts"))
+    import worktree_env
     from worktree_env import resolve, select
 
     pythonpath, core, overridden = select(wt)
     if overridden:
         print(f"[worktree] {wt}: {', '.join(overridden)} (others from main checkouts)", file=sys.stderr)
     if data := _data_repos(wt):
-        import worktree_env
-
         view = _resources_view(wt, worktree_env.RESOURCES_DIR, resolve(wt)[0])
         core = f"{view}/hcrl_isaaclab"
         pythonpath = ":".join(p for p in (worktree_env.import_root(core, "hcrl_isaaclab"), pythonpath) if p)
@@ -234,7 +233,10 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         path = f"{core}/scripts/{script}.py"
     elif named := _repo_path(script):
         repo, rel = named
-        path = f"{resolve(wt)[0].get(repo, str(ROOT / 'resources' / repo))}/{rel}"
+        paths = resolve(wt)[0]
+        if repo not in paths and (new := getattr(worktree_env, "LEGACY_REPOS", {}).get(repo)) in paths:
+            repo = new  # a renamed repo's script, from the current repo's checkout or the set's worktree of it
+        path = f"{paths.get(repo, str(ROOT / 'resources' / repo))}/{rel}"
     else:
         path = _local_file(script)
     guard = _physics_guard()
