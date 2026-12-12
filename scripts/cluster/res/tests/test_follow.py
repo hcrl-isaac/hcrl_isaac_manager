@@ -6,6 +6,7 @@ import functools
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -166,6 +167,12 @@ class RecorderTest(unittest.TestCase):
             self.assertEqual(c[c.index("--video_format") + 1], "viser")
             self.assertNotIn(follow.RECORDER_KIT, c, "viser starts no Kit renderer")
 
+    def test_a_run_whose_format_w_and_b_cannot_give_waits_rather_than_finds_no_pool(self) -> None:
+        calls = []
+        self.POOLS = [self.POOLS[3]]  # only a pool without RTX has recorder_root
+        self.assertEqual(self.arm("", [], calls=calls, viser=None), ("", follow.UNREAD))
+        self.assertEqual(calls, [], "an unread format is never filmed as viser")
+
     def test_only_the_tasks_own_setting_makes_a_run_viser(self) -> None:
         def api(config: object) -> SimpleNamespace:
             def run(path: str) -> SimpleNamespace:
@@ -180,7 +187,7 @@ class RecorderTest(unittest.TestCase):
             ({"env_cfg": {"recording": {"format": "mp4"}}}, False),
             ({"env_cfg": {"recording": None}}, False),
             ({}, False),
-            (ValueError("W&B is down"), False),
+            (ValueError("W&B is down"), None),
         ):
             with (
                 self.subTest(config=config),
@@ -298,6 +305,33 @@ class QueueTest(unittest.TestCase):
         self.assertFalse(self.pinned.exists(), "the queue removes its code when it ends")
         self.assertEqual(self.kinds(), ["recorder_queued", "recorder_started"])
         self.assertEqual(follow.recorder_note("e/p/r"), "")
+
+    def test_a_started_recorder_whose_note_was_lost_is_never_armed_twice(self) -> None:
+        self.arm_for(self.FULL)
+        with mock.patch.object(follow, "_probe", lambda st, cmd: ""):
+            rc, _ = self.queue(self.STARTED)
+        self.assertEqual((rc, self.note.read_text().strip()), (0, "pending"))
+        self.assertIn("could not note", self.err.getvalue())
+        with self.launches(self.STARTED):
+            armed = follow.arm_for(self.stage, "e/p/r", "S", "", self.POOLS, spawn=self.no_spawn)
+        self.assertFalse(armed, "a later watch sees the started event")
+        self.assertEqual(self.code, [], "and launches nothing")
+
+    def no_spawn(self, *a: object, **k: object) -> None:
+        raise AssertionError("nothing is queued")
+
+    def test_a_stop_during_a_launch_waits_for_it(self) -> None:
+        self.arm_for(self.FULL)
+        blocked = []
+
+        def arm(*a: object, **k: object) -> tuple[str, str]:
+            blocked.append(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+            return "", follow.NO_POOL
+
+        with mock.patch.object(follow, "arm_recorder", arm):
+            follow.queue_recorder(json.loads(self.spawned[0][0][-1]), sleep=lambda s: None)
+        self.assertEqual(blocked, [True])
+        self.assertNotIn(signal.SIGTERM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
 
     def test_a_queue_gives_up_on_a_launch_that_keeps_failing_but_waits_out_full_pools(self) -> None:
         self.arm_for(self.FULL)

@@ -44,8 +44,10 @@ QUEUE_POLL_S = 300.0  # between a queued recorder's tries for a card
 FAULT_POLL_S = 3600.0  # the wait after a try that failed for more than a lack of cards: an SSH outage passes
 QUEUE_S = 7 * 86400.0
 MAX_FAULTS = 3  # failures other than a lack of cards before a queue drops a pool
+NOTE_TRIES = 3  # writes of the stage note before a started recorder goes unnoted there
 FULL = "every recorder card is taken"
 NO_POOL = "no pool that can record it sets recorder_root"
+UNREAD = "W&B did not say whether the run films viser, so the pools without RTX wait"
 NOTE_POLL_S = 60.0  # between a watch's looks for a recorder that gave up
 SWEPT = re.compile(r"\[recorder\] (Sweeping|No runs tagged|Skipping)")
 RECORDER_STARTED = re.compile(r"started detached on (\S+?):gpu(\d+) \(stage (\S+)\)")
@@ -125,8 +127,8 @@ def recorder_alive(stage: Stage, deadline_s: float = RECORDER_START_S, poll_s: f
         sleep(poll_s)
 
 
-def films_viser(run: str) -> bool:
-    """Whether the W&B run's task is set to record viser states (``RecordingCfg.format``); unreadable counts as RTX."""
+def films_viser(run: str) -> bool | None:
+    """Whether the W&B run's task is set to record viser states (``RecordingCfg.format``); None when unreadable."""
     import wandb
 
     try:
@@ -134,7 +136,7 @@ def films_viser(run: str) -> bool:
         return (env_cfg.get("recording") or {}).get("format") == "viser"
     except Exception as e:  # W&B down or the run gone: viser is never a guess
         print(f"[res] cannot read {run}'s recording format ({e}); taking it as RTX", file=sys.stderr)
-        return False
+        return None
 
 
 def arm_recorder(
@@ -161,17 +163,19 @@ def arm_recorder(
 
     Returns:
         ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did: ``FULL`` when
-        every pool only lacked a card, ``NO_POOL`` when there was none to try.
+        every pool only lacked a card, ``NO_POOL`` when there was none to try, ``UNREAD`` when only the pools a
+        viser run could use were left and W&B did not give the run's format.
     """
     from evaluate import Stage, make_target
     from res import NO_FREE_CARD
 
     entity, project, run_id = run.split("/")
     faults = {} if faults is None else faults
-    viser = films_viser(run)
-    rooted = [p for p in pools if p.settings.get("recorder_root") and (viser or p.settings.get("render"))]
-    rooted = [p for p in rooted if faults.get(p.name, 0) < MAX_FAULTS]
-    why = FULL if rooted else NO_POOL
+    read = films_viser(run)
+    viser = read is True
+    usable = [p for p in pools if p.settings.get("recorder_root") and faults.get(p.name, 0) < MAX_FAULTS]
+    rooted = [p for p in usable if viser or p.settings.get("render")]
+    why = FULL if rooted else UNREAD if read is None and usable else NO_POOL
     video = ["--video_format", "viser"] if viser else [RECORDER_KIT]
     for pool in sorted(rooted, key=lambda p: bool(p.settings.get("render"))):  # viser leaves the RTX cards free
         cmd = [
@@ -261,7 +265,14 @@ def _arm_once(
     on, where = arm_recorder(run, holder, wt, pools, faults=faults)
     if not on:
         return False, where
-    _probe(stage, f"echo {shlex.quote(f'{on} {where}')} > {shlex.quote(stage.dir)}/{RECORDER_FILE}")
+    note, path = f"{on} {where}", f"{shlex.quote(stage.dir)}/{RECORDER_FILE}"
+    for _ in range(NOTE_TRIES):  # a lost note leaves "pending", which would arm the run a second recorder
+        if _probe(stage, f"echo {shlex.quote(note)} > {path} && cat {path}").strip() == note:
+            break
+    else:
+        print(
+            f"[res] could not note {run}'s recorder in its stage; its started event keeps a watch off", file=sys.stderr
+        )
     print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
     if recorder_state(run):
         recorder_event("recorder_started", run, holder, pool=on, stage=where)
@@ -287,6 +298,9 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
     with recorder_turn(run) as log:
         if log is None:
             print(f"[res] {run}'s recorder is already queued for a card", file=sys.stderr)
+            return False
+        if recorder_state(run).get("kind") == "recorder_started":
+            print(f"[res] {run}'s queued recorder already started", file=sys.stderr)
             return False
         armed, why = _arm_once(stage, run, holder, wt, pools)
         if armed:
@@ -333,7 +347,12 @@ def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = ti
     try:
         while True:
             before = sum(faults.values())
-            armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
+            # a stop waits out a launch, so no claim or start is cut off untracked
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            try:
+                armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if armed:
                 return 0
             # a pool dropped for its faults leaves NO_POOL: its last fault is the reason, unless none failed
