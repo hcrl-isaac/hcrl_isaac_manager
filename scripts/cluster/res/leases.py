@@ -87,6 +87,8 @@ class Lease:
             takes a lease of its own there.
         joined: Local `pls run` processes that run on the lease beside the one that claimed it (``--share`` on the
             holder's own card); the lease stays held while any of them lives.
+        recorder: The lease runs a recorder (``video_recorder.py``/``video_logger.py``); only these share a card
+            with ``--share-recorders``.
     """
 
     id: str
@@ -116,6 +118,7 @@ class Lease:
     neighbors: list[str] = field(default_factory=list)
     open: bool = False
     joined: list[int] = field(default_factory=list)
+    recorder: bool = False
 
 
 def by_card(leases: list[Lease]) -> dict[str, Lease]:

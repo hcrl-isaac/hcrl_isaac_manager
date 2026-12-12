@@ -79,16 +79,14 @@ class AddPoolTest(unittest.TestCase):
         self.assertEqual(inv.resolve_ssh_target("a", list(pools.values())), "u@a.x.org")
         self.assertEqual(inv.resolve_ssh_target("b.x.org", list(pools.values())), "u@b.x.org")
 
-    def test_a_render_pool_names_its_recorder_root(self) -> None:
+    def test_an_ssh_pool_names_its_recorder_root_with_or_without_rtx(self) -> None:
         self.add("a40", "--kind", "ssh", "--hosts", "h", "--user", "u", "--render", "--recorder-root", "/r/isaac3")
-        settings = {p.name: p for p in inv.load_pools()}["a40"].settings
-        self.assertEqual((settings["render"], settings["recorder_root"]), (True, "/r/isaac3"))
-        for argv in (
-            ["b", "--kind", "ssh", "--hosts", "h", "--user", "u", "--recorder-root", "/r"],  # films nothing there
-            ["c", "--kind", "ray", "--address", "http://h", "--recorder-root", "/r"],
-        ):
-            with self.subTest(argv=argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                self.add(*argv)
+        self.add("a100", "--kind", "ssh", "--hosts", "h", "--user", "u", "--recorder-root", "/r")  # records viser
+        pools = {p.name: p.settings for p in inv.load_pools()}
+        self.assertEqual((pools["a40"]["render"], pools["a40"]["recorder_root"]), (True, "/r/isaac3"))
+        self.assertEqual((pools["a100"].get("render"), pools["a100"]["recorder_root"]), (None, "/r"))
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            self.add("c", "--kind", "ray", "--address", "http://h", "--recorder-root", "/r")
 
     def test_guardrail_settings_are_written_as_numbers_and_a_flag(self) -> None:
         self.add(
