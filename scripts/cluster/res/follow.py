@@ -45,8 +45,11 @@ FAULT_POLL_S = 3600.0  # the wait after a try that failed for more than a lack o
 QUEUE_S = 7 * 86400.0
 MAX_FAULTS = 3  # failures other than a lack of cards before a queue drops a pool
 NOTE_TRIES = 3  # writes of the stage note before a started recorder goes unnoted there
+NOTE_WAIT_S = 10.0  # between those writes, so a short SSH drop does not take all of them
+MAX_UNREAD = 12  # tries in a row W&B gives no format before a queue that only has viser pools gives up
 FULL = "every recorder card is taken"
 NO_POOL = "no pool that can record it sets recorder_root"
+# a viser pool is the only kind left, but W&B gave no format to say a viser run may use it
 UNREAD = "W&B did not say whether the run films viser, so the pools without RTX wait"
 NOTE_POLL_S = 60.0  # between a watch's looks for a recorder that gave up
 SWEPT = re.compile(r"\[recorder\] (Sweeping|No runs tagged|Skipping)")
@@ -135,7 +138,7 @@ def films_viser(run: str) -> bool | None:
         env_cfg = wandb.Api().run(run).config.get("env_cfg") or {}
         return (env_cfg.get("recording") or {}).get("format") == "viser"
     except Exception as e:  # W&B down or the run gone: viser is never a guess
-        print(f"[res] cannot read {run}'s recording format ({e}); taking it as RTX", file=sys.stderr)
+        print(f"[res] cannot read {run}'s recording format ({e}); trying RTX pools only", file=sys.stderr)
         return None
 
 
@@ -163,8 +166,7 @@ def arm_recorder(
 
     Returns:
         ``(pool, stage dir)`` of one that started and swept W&B once, or ``("", why)`` when none did: ``FULL`` when
-        every pool only lacked a card, ``NO_POOL`` when there was none to try, ``UNREAD`` when only the pools a
-        viser run could use were left and W&B did not give the run's format.
+        every pool only lacked a card, ``NO_POOL`` when there was none to try, ``UNREAD`` as that constant says.
     """
     from evaluate import Stage, make_target
     from res import NO_FREE_CARD
@@ -173,9 +175,10 @@ def arm_recorder(
     faults = {} if faults is None else faults
     read = films_viser(run)
     viser = read is True
-    usable = [p for p in pools if p.settings.get("recorder_root") and faults.get(p.name, 0) < MAX_FAULTS]
-    rooted = [p for p in usable if viser or p.settings.get("render")]
-    why = FULL if rooted else UNREAD if read is None and usable else NO_POOL
+    recording = [p for p in pools if p.settings.get("recorder_root")]
+    rooted = [p for p in recording if (viser or p.settings.get("render")) and faults.get(p.name, 0) < MAX_FAULTS]
+    unread = read is None and not any(p.settings.get("render") for p in recording) and recording
+    why = FULL if rooted else UNREAD if unread else NO_POOL
     video = ["--video_format", "viser"] if viser else [RECORDER_KIT]
     for pool in sorted(rooted, key=lambda p: bool(p.settings.get("render"))):  # viser leaves the RTX cards free
         cmd = [
@@ -249,7 +252,7 @@ def recorder_note(run: str) -> str:
     if last.get("kind") == "recorder_queued":
         with recorder_turn(run) as free:
             if free is None:
-                return f"{run}'s recorder still waits for a card"
+                return f"{run}'s recorder still waits: {last.get('why') or FULL}"
             last = recorder_state(run)  # a queue logs its outcome before its lock goes
     if last.get("kind") not in ("recorder_queued", "recorder_gave_up"):
         return ""
@@ -259,22 +262,29 @@ def recorder_note(run: str) -> str:
 
 
 def _arm_once(
-    stage: Stage, run: str, holder: str, wt: str, pools: list, faults: dict[str, int] | None = None
+    stage: Stage,
+    run: str,
+    holder: str,
+    wt: str,
+    pools: list,
+    faults: dict[str, int] | None = None,
+    sleep: Callable = time.sleep,
 ) -> tuple[bool, str]:
     """Try every recorder pool once and note a recorder that started in the run's stage; (armed, where or why not)."""
     on, where = arm_recorder(run, holder, wt, pools, faults=faults)
     if not on:
         return False, where
     note, path = f"{on} {where}", f"{shlex.quote(stage.dir)}/{RECORDER_FILE}"
-    for _ in range(NOTE_TRIES):  # a lost note leaves "pending", which would arm the run a second recorder
-        if _probe(stage, f"echo {shlex.quote(note)} > {path} && cat {path}").strip() == note:
+    noted = False
+    for i in range(NOTE_TRIES):  # a lost note leaves "pending", which would arm the run a second recorder
+        if i:
+            sleep(NOTE_WAIT_S)
+        if noted := _probe(stage, f"echo {shlex.quote(note)} > {path} && cat {path}").strip() == note:
             break
-    else:
-        print(
-            f"[res] could not note {run}'s recorder in its stage; its started event keeps a watch off", file=sys.stderr
-        )
+    if not noted:
+        print(f"[res] could not note {run}'s recorder in its stage; its started event says it runs", file=sys.stderr)
     print(f"[res] armed an async recorder for {run} on {on} (stage {where}); it swept W&B", file=sys.stderr)
-    if recorder_state(run):
+    if recorder_state(run) or not noted:
         recorder_event("recorder_started", run, holder, pool=on, stage=where)
     return True, where
 
@@ -329,6 +339,16 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
     return False
 
 
+_STOP = {"launching": False, "asked": False}
+
+
+def _stop(*_: object) -> None:
+    """End a queue at once, or after a launch it is in, so no claim or start is cut off untracked."""
+    _STOP["asked"] = True
+    if not _STOP["launching"]:
+        sys.exit(1)
+
+
 def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> int:
     """Try the recorder pools until a recorder for ``job``'s run starts, then drop the code set pinned for it.
 
@@ -342,22 +362,24 @@ def queue_recorder(job: dict, sleep: Callable = time.sleep, clock: Callable = ti
 
     t = SimpleNamespace(kind=job["kind"], ssh=job["ssh"], ssh_opts=job["ssh_opts"])
     stage = SimpleNamespace(t=t, dir=job["dir"])
-    end, last = clock() + QUEUE_S, FULL
+    end, last, unread = clock() + QUEUE_S, FULL, 0
     faults: dict[str, int] = {}
     try:
         while True:
             before = sum(faults.values())
-            # a stop waits out a launch, so no claim or start is cut off untracked
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            _STOP["launching"] = True
             try:
-                armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults)
+                armed, why = _arm_once(stage, job["run"], job["holder"], job["wt"], load_pools(), faults, sleep)
             finally:
-                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+                _STOP["launching"] = False
             if armed:
                 return 0
+            if _STOP["asked"]:
+                sys.exit(1)
+            unread = unread + 1 if why == UNREAD else 0
             # a pool dropped for its faults leaves NO_POOL: its last fault is the reason, unless none failed
             last = last if why == FULL or (why == NO_POOL and last != FULL) else why
-            if why == NO_POOL or clock() >= end:
+            if why == NO_POOL or unread >= MAX_UNREAD or clock() >= end:
                 recorder_event("recorder_gave_up", job["run"], job["holder"], why=" | ".join(last.splitlines()))
                 print(f"[res] NO RECORDER for {job['run']}: {last}; gave up", file=sys.stderr, flush=True)
                 return 1
@@ -528,5 +550,5 @@ def after_launch(stage: Stage, args: argparse.Namespace, script_args: list[str],
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # a stopped queue still removes its pinned code
+    signal.signal(signal.SIGTERM, _stop)  # a stopped queue still removes its pinned code
     sys.exit(queue_recorder(json.loads(sys.argv[1])))

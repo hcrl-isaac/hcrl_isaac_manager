@@ -6,7 +6,6 @@ import functools
 import io
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -173,6 +172,12 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(self.arm("", [], calls=calls, viser=None), ("", follow.UNREAD))
         self.assertEqual(calls, [], "an unread format is never filmed as viser")
 
+    def test_an_unread_format_with_every_render_pool_failed_still_gives_up(self) -> None:
+        faults = {"larg-a40": follow.MAX_FAULTS, "ebuntu": follow.MAX_FAULTS}
+        with mock.patch.object(follow, "films_viser", lambda run: None):
+            got = follow.arm_recorder("e/p/r", "S", "", self.POOLS, lambda *a, **k: None, faults=faults)
+        self.assertEqual(got, ("", follow.NO_POOL), "a configured render pool means the format is not what is missing")
+
     def test_only_the_tasks_own_setting_makes_a_run_viser(self) -> None:
         def api(config: object) -> SimpleNamespace:
             def run(path: str) -> SimpleNamespace:
@@ -309,7 +314,8 @@ class QueueTest(unittest.TestCase):
     def test_a_started_recorder_whose_note_was_lost_is_never_armed_twice(self) -> None:
         self.arm_for(self.FULL)
         with mock.patch.object(follow, "_probe", lambda st, cmd: ""):
-            rc, _ = self.queue(self.STARTED)
+            rc, sleeps = self.queue(self.STARTED)
+        self.assertEqual(sleeps, [follow.NOTE_WAIT_S] * (follow.NOTE_TRIES - 1), "the writes are spaced out")
         self.assertEqual((rc, self.note.read_text().strip()), (0, "pending"))
         self.assertIn("could not note", self.err.getvalue())
         with self.launches(self.STARTED):
@@ -317,21 +323,35 @@ class QueueTest(unittest.TestCase):
         self.assertFalse(armed, "a later watch sees the started event")
         self.assertEqual(self.code, [], "and launches nothing")
 
+    def test_a_recorder_armed_at_launch_whose_note_was_lost_is_logged_as_started(self) -> None:
+        with mock.patch.object(follow, "_probe", lambda st, cmd: ""), mock.patch.object(follow, "NOTE_WAIT_S", 0):
+            self.assertTrue(self.arm_for(self.STARTED))
+        self.assertEqual(self.kinds(), ["recorder_started"])
+
     def no_spawn(self, *a: object, **k: object) -> None:
         raise AssertionError("nothing is queued")
 
     def test_a_stop_during_a_launch_waits_for_it(self) -> None:
         self.arm_for(self.FULL)
-        blocked = []
+        launched = []
 
         def arm(*a: object, **k: object) -> tuple[str, str]:
-            blocked.append(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
-            return "", follow.NO_POOL
+            follow._stop()  # SIGTERM arrives mid-launch: the launch still finishes
+            launched.append(True)
+            return "", follow.FULL
 
-        with mock.patch.object(follow, "arm_recorder", arm):
+        with mock.patch.object(follow, "arm_recorder", arm), self.assertRaises(SystemExit):
             follow.queue_recorder(json.loads(self.spawned[0][0][-1]), sleep=lambda s: None)
-        self.assertEqual(blocked, [True])
-        self.assertNotIn(signal.SIGTERM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        follow._STOP["asked"] = False
+        self.assertEqual(launched, [True], "and the queue ends before another try")
+        self.assertFalse(self.pinned.exists(), "its pinned code is removed")
+
+    def test_a_queue_that_w_and_b_never_answers_gives_up(self) -> None:
+        self.arm_for(self.FULL)
+        with mock.patch.object(follow, "arm_recorder", lambda *a, **k: ("", follow.UNREAD)):
+            rc = follow.queue_recorder(json.loads(self.spawned[0][0][-1]), sleep=lambda s: None)
+        self.assertEqual(rc, 1)
+        self.assertIn(follow.UNREAD, self.err.getvalue())
 
     def test_a_queue_gives_up_on_a_launch_that_keeps_failing_but_waits_out_full_pools(self) -> None:
         self.arm_for(self.FULL)
@@ -376,7 +396,7 @@ class QueueTest(unittest.TestCase):
         follow.recorder_event("recorder_gave_up", "e/p/r2", "S", why="another run's")
         with follow.recorder_turn("e/p/r"):  # its queue process lives
             follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
-        self.assertIn("e/p/r's recorder still waits for a card", self.err.getvalue())
+        self.assertIn("e/p/r's recorder still waits: every recorder card is taken", self.err.getvalue())
         self.assertNotIn("NO RECORDER", self.err.getvalue())
 
     def test_a_queue_killed_before_it_could_say_so_is_reported_gone_not_waiting(self) -> None:
