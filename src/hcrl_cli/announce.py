@@ -51,6 +51,10 @@ PROJECT_ID = re.compile(r"\bchan_[A-Za-z0-9]{10,}\b")
 # a wake's own tag carries the project's current name; the session-context line is fixed at thread start
 WAKE_TAG = re.compile(r'<project id="(chan_[A-Za-z0-9]+)"(?: name="([^"]*)")?')
 CONTEXT_LINE = re.compile(r'Project: "([^"]*)" \(id: `?(chan_[A-Za-z0-9]+)`?\)')
+WAKE_REASON = re.compile(r'<wake reason="([a-z-]+)"')
+THREAD_TAG = re.compile(r'<thread ts="(cmsg_[A-Za-z0-9]+)"')
+CHAT_MESSAGE = re.compile(r"<project [^>]*>\s*<message ")  # a message right under the project: the project chat
+COORDINATOR_REASONS = {"thread-activity", "project-activity", "thread-session-requires-action"}
 ENV_LINE = re.compile(r"\bPLS_PROJECT=(chan_[A-Za-z0-9]+)")  # a Remote Control session's instructions name it this way
 Party = tuple[str, str]  # (project id, name)
 DURATION = re.compile(r"^(\d+)([mhd])$")
@@ -379,6 +383,24 @@ def for_project(board: dict, pid: str | None) -> list[dict]:
     return sorted(out, key=lambda it: it["created"])
 
 
+def for_session(board: dict, state: dict) -> list[dict]:
+    """The items a Claude session gets: a coordinator every item to its project, a thread only urgent ones and
+    replies to its own sends.
+
+    Args:
+        board: As load_board returns it.
+        state: The session's learned project, role and thread.
+
+    Returns:
+        The items, oldest first.
+    """
+    items = for_project(board, state.get("project"))
+    if state.get("role") == "coordinator":
+        return items
+    mine = state.get("thread")
+    return [it for it in items if it.get("urgent") or (mine and it.get("thread") == mine)]
+
+
 def blocking(board: dict, pid: str | None, verb: str) -> dict | None:
     """The live, unacked item that blocks `pls <verb>` for a project.
 
@@ -404,6 +426,13 @@ def blocking(board: dict, pid: str | None, verb: str) -> dict | None:
 
 def session_file(sid: str) -> Path:
     return CACHE / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', sid)}.json"
+
+
+def my_thread() -> str | None:
+    """The caller's thread root id, when the hook learned it is a thread (replies to its sends come back there)."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    state = _read_json(session_file(sid), {}) if sid else {}
+    return state.get("thread") if state.get("role") == "thread" else None
 
 
 def identity() -> tuple[str | None, str | None]:
@@ -434,6 +463,17 @@ def learn_identity(prompt: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def learn_role(prompt: str) -> tuple[str | None, str | None]:
+    """(role, thread) from a wake: `coordinator` for project-chat and thread-activity wakes, `thread` with its root id
+    for a wake inside one thread; Nones when the wake doesn't tell."""
+    reason = m.group(1) if (m := WAKE_REASON.search(prompt)) else None
+    if reason in COORDINATOR_REASONS or CHAT_MESSAGE.search(prompt):
+        return "coordinator", None
+    if reason and (m := THREAD_TAG.search(prompt)):
+        return "thread", m.group(1)
+    return None, None
+
+
 def context_name(prompt: str) -> str | None:
     m = CONTEXT_LINE.search(prompt)
     return m.group(1) if m else None
@@ -453,6 +493,8 @@ def _safe_board(max_age: float = REFRESH_S) -> dict | None:
 
 def render(it: dict, projects: dict[str, dict]) -> str:
     head = f"[announcement {it['id']} from {name_of(it['from'], projects)}"
+    if it.get("thread"):
+        head += ", a reply to your thread's announcement"
     if it.get("urgent"):
         head += f", URGENT: {it['why']}"
     lines = [head + "]", it["text"]]
@@ -461,6 +503,10 @@ def render(it: dict, projects: dict[str, dict]) -> str:
         lines.append(f"Blocks {verbs} until {it['block_until']} unless your project acks it.")
     if it.get("urgent"):
         lines.append(f"Ack once your project has acted on it: pls announce ack {it['id']}")
+    if it.get("from_thread"):
+        lines.append(
+            f'Implementation details go straight to the sending thread: pls announce reply {it["id"]} "<text>"'
+        )
     return "\n".join(lines)
 
 
@@ -468,8 +514,9 @@ def deliver(items: list[dict], projects: dict[str, dict]) -> str:
     if not items:
         return ""
     head = (
-        f"Cross-project announcement{'s' if len(items) > 1 else ''} (pls announce; shown once per thread). "
-        "Act on it if it affects your work, and tell the person if it changes what they asked for."
+        f"Cross-project announcement{'s' if len(items) > 1 else ''} (pls announce; shown once per session). "
+        "Act on it if it affects your work, and tell the person if it changes what they asked for. A coordinator "
+        "passes an item on to the threads it concerns."
     )
     return head + "\n\n" + "\n\n".join(render(it, projects) for it in items)
 
@@ -496,13 +543,16 @@ def _hook(name: str, sfile: Path, event: dict) -> dict | None:
         pid, current = learn_identity(prompt)
         if pid:
             state.update(project=pid, name=current or state.get("name") or context_name(prompt))
+            role, thread = learn_role(prompt)
+            if role and not state.get("role"):  # a session's role never changes; its first telling wake decides
+                state.update(role=role, thread=thread)
             _write_json(sfile, state)
             _register(pid, current, context_name(prompt))
     board = _safe_board()
     if board is None:
         return None
     _cleanup(board)
-    fresh = [it for it in for_project(board, state["project"]) if it["id"] not in state["seen"]]
+    fresh = [it for it in for_session(board, state) if it["id"] not in state["seen"]]
     if name == "PostToolUse":  # mid-turn only urgent items interrupt; the rest wait for the next turn
         fresh = [it for it in fresh if it.get("urgent")]
     if not fresh:
@@ -606,6 +656,8 @@ def send(args: argparse.Namespace) -> None:
         "created": stamp(created),
         "expires": stamp(created + expires),
         "text": args.text.strip(),
+        "from_thread": my_thread(),
+        "thread": getattr(args, "thread", None),
     }
     who = ", ".join(name_of(t, board["projects"]) for t in to)
     tag = "[blocking] " if block else "[urgent] " if urgent else ""
@@ -618,6 +670,7 @@ def send(args: argparse.Namespace) -> None:
         item,
         f"{tag}{sender} -> {who}: {first}",
         body + f"\n\nid {item['id']}, expires {item['expires']}",
+        thread=getattr(args, "mail_thread", None),
         sender=(pid, sender),
         to=tuple((t, name_of(t, board["projects"])) for t in to),
     )
@@ -646,6 +699,21 @@ def ack(args: argparse.Namespace) -> None:
         to=((item["from"], name_of(item["from"], board["projects"])),),
     )
     print(f"[announce] acked {args.id}")
+
+
+def reply(args: argparse.Namespace) -> None:
+    """Answer an item: to its project, delivered to the thread that sent it (and that project's coordinator)."""
+    board = load_board(max_age=0)
+    item = board["items"].get(args.id)
+    if item is None:
+        raise AnnounceError(f"[announce] no announcement {args.id}")
+    args.to, args.thread, args.mail_thread, args.from_ = (
+        [item["from"]],
+        item.get("from_thread"),
+        item.get("_thread"),
+        None,
+    )
+    send(args)
 
 
 def show(args: argparse.Namespace) -> None:
@@ -793,12 +861,16 @@ def _fmt(t: dt.timedelta) -> str:
 
 
 USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--block VERBS --block-for 1h] [--expires 1d] TEXT
+       pls announce reply ID [--urgent --why WHY] TEXT   answer an item; it reaches the thread that sent it
        pls announce ack ID            acknowledge an announcement for your project (lifts any block on it)
        pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
        pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
        pls announce auth --client-id ID --client-secret S   one-time Gmail sign-in (a machine with a browser)
        pls announce install-hook [--settings PATH]          add the delivery hook to Claude Code's settings
+
+A project's coordinator gets every item sent to the project and passes it on; its threads get only urgent items
+(mid-turn) and replies to their own sends.
 
 Urgent means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads is
 changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal."""
@@ -828,6 +900,13 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("-n", type=int, default=30)
         sp.add_argument("--project")
         sp.add_argument("--urgent", action="store_true")
+    elif verb == "reply":
+        sp.add_argument("id")
+        sp.add_argument("--urgent", action="store_true")
+        sp.add_argument("--why")
+        sp.add_argument("--expires", default=f"{DEFAULT_EXPIRES.days}d")
+        sp.add_argument("text")
+        sp.set_defaults(block=None, block_for=None)
     elif verb == "install-hook":
         sp.add_argument("--settings", default="~/.claude/settings.json")
     elif verb == "auth":
@@ -836,7 +915,15 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
     return sp
 
 
-SUBCOMMANDS = {"ack": ack, "list": show, "log": log, "projects": projects, "install-hook": install_hook, "auth": auth}
+SUBCOMMANDS = {
+    "reply": reply,
+    "ack": ack,
+    "list": show,
+    "log": log,
+    "projects": projects,
+    "install-hook": install_hook,
+    "auth": auth,
+}
 
 
 def main(argv: list[str] | None = None) -> None:

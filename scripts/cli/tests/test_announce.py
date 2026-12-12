@@ -85,8 +85,9 @@ class Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def as_project(self, pid: str, name: str | None = None) -> None:
-        an._write_json(an.session_file("s1"), {"project": pid, "name": name, "seen": []})
+    def as_project(self, pid: str, name: str | None = None, role: str | None = None, thread: str | None = None) -> None:
+        state = {"project": pid, "name": name, "seen": [], "role": role, "thread": thread}
+        an._write_json(an.session_file("s1"), state)
 
 
 class TestAddressing(Base):
@@ -148,6 +149,18 @@ class TestSend(Base):
         self.assertEqual((it["block"], it["urgent"]), (["run", "stage"], True))
         self.assertTrue(message.startswith("[blocking] infra -> all"))
 
+    def test_a_reply_goes_to_the_sending_thread(self) -> None:
+        q = item("q1", [INFRA], frm=BFM)
+        q["from_thread"] = "cmsg_B1"
+        self.board = board(q)
+        self.as_project(INFRA, "infra", role="thread", thread="cmsg_I1")
+        it, message = self.send("--to", "manipulation BFM", "first")
+        self.assertEqual((it["from_thread"], it["thread"]), ("cmsg_I1", None))
+        an.reply(an._subparser("reply").parse_args(["q1", "the cfg field is spawn_height"]))
+        it, message = self.mail[-1]
+        self.assertEqual((it["to"], it["thread"], it["from_thread"]), ([BFM], "cmsg_B1", "cmsg_I1"))
+        self.assertEqual(message, "infra -> manipulation BFM: the cfg field is spawn_height")
+
     def test_expiry_is_capped(self) -> None:
         self.as_project(INFRA)
         with self.assertRaisesRegex(an.AnnounceError, "at most 14d"):
@@ -175,8 +188,10 @@ class TestHook(Base):
             e["prompt"] = prompt
         return an.hook(e)
 
-    def wake(self, pid: str = WMFB, name: str = "world-model FB") -> str:
-        return f'<wake><project id="{pid}" name="{name}" type="project"><thread>...</thread></project></wake>'
+    def wake(self, pid: str = WMFB, name: str = "world-model FB", thread: str | None = None) -> str:
+        msg = '<message trigger="true" from="human">hi</message>'
+        inner = f'<thread ts="{thread}">{msg}</thread>' if thread else f"\n  {msg}"
+        return f'<wake reason="mention"><project id="{pid}" name="{name}" type="project">{inner}</project></wake>'
 
     def test_turn_start_delivers_once_and_learns_the_project(self) -> None:
         self.board = board(item("a1", [WMFB]), item("a2", [BFM]), item("a3", ["all"]), item("a4", ["all"], frm=WMFB))
@@ -189,8 +204,26 @@ class TestHook(Base):
         self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
         self.assertEqual(an.identity(), (WMFB, "world-model FB"))
 
+    def test_threads_get_urgent_items_and_replies_to_them(self) -> None:
+        self.board = board(item("n1", [WMFB]), item("u1", [WMFB], urgent=True), item("r1", [WMFB]), item("r2", [WMFB]))
+        self.board["items"]["r1"]["thread"] = "cmsg_T1"
+        self.board["items"]["r2"]["thread"] = "cmsg_T2"
+        text = self.run_hook("UserPromptSubmit", self.wake(thread="cmsg_T1"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("text of u1", text)
+        self.assertIn("text of r1", text)
+        self.assertNotIn("text of n1", text)  # the coordinator's to pass on
+        self.assertNotIn("text of r2", text)  # another thread's reply
+        self.assertEqual(an.my_thread(), "cmsg_T1")
+
+    def test_roles_come_from_the_wake(self) -> None:
+        self.assertEqual(an.learn_role(self.wake()), ("coordinator", None))
+        self.assertEqual(an.learn_role(self.wake(thread="cmsg_T1")), ("thread", "cmsg_T1"))
+        relay = '<wake reason="thread-activity"><project id="x"><thread ts="cmsg_T1"><message>'
+        self.assertEqual(an.learn_role(relay), ("coordinator", None))
+        self.assertEqual(an.learn_role("<coordinator-relay>...</coordinator-relay>"), (None, None))
+
     def test_tool_calls_deliver_only_urgent(self) -> None:
-        self.as_project(WMFB)
+        self.as_project(WMFB, role="coordinator")
         self.board = board(item("n1", [WMFB]), item("u1", [WMFB], urgent=True))
         text = self.run_hook("PostToolUse")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("URGENT", text)
@@ -203,11 +236,12 @@ class TestHook(Base):
         self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)))
         self.assertIsNone(self.run_hook("UserPromptSubmit", ""))
 
-    def test_unknown_project_gets_only_all(self) -> None:
-        self.board = board(item("a1", [WMFB]), item("a3", ["all"]))
+    def test_unknown_sessions_get_only_urgent_all_items(self) -> None:
+        self.board = board(item("a1", [WMFB], urgent=True), item("a3", ["all"]), item("a4", ["all"], urgent=True))
         text = self.run_hook("UserPromptSubmit", "no wake tag")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("text of a3", text)
+        self.assertIn("text of a4", text)
         self.assertNotIn("text of a1", text)
+        self.assertNotIn("text of a3", text)
 
     def test_a_wake_name_renames_but_a_thread_start_name_does_not(self) -> None:
         self.run_hook("UserPromptSubmit", self.wake(WMFB, "world-model FB v2"))
