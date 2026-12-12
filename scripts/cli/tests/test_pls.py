@@ -23,6 +23,7 @@ from hcrl_cli.proc import VENV_PY
 cli.CLOUD_MARKER = Path(
     "/nonexistent/CLOUD"
 )  # every test runs as on a workspace machine unless it marks the venv as a cloud one
+cli.announce = types.SimpleNamespace(check_verb=lambda verb: None)  # no announcement blocks a verb or reaches GitHub
 
 
 class HandoffError(Exception):
@@ -368,6 +369,10 @@ class BatchTest(unittest.TestCase):
         self._refused("--tree", "t", "--", "census")
         self._refused("--on", "ray", "--tree", "t", "--", "train")
         self._refused("--on", "delta", "--tree", "t", "--wt", "feat", "--", "census")
+
+    def test_a_tree_script_may_name_a_repo_only_the_tree_has(self) -> None:
+        h = self._pls("--on", "delta", "--tree", "t", "--holder", "me", "--", "hhlm_tasks:scripts/x.py")
+        self.assertEqual(h.cmd[-2:], ["hhlm_tasks:scripts/x.py", "--"])
 
 
 class RunTest(unittest.TestCase):
