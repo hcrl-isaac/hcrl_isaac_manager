@@ -2071,5 +2071,92 @@ class ResolveRootTest(unittest.TestCase):
         self.assertIn("/var/local/u/isaac3/venv/bin/python", str(cm.exception.code))
 
 
+class PollRunTest(unittest.TestCase):
+    """A polled SLURM run: its stage files read by the real poll command, run locally."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        t = ev.Target(pool="c", kind="slurm", host="n1", gpu=0, ssh="u@login", job="1")
+        self.stage = ev.Stage(t)
+        self.stage.dir = str(self.dir)
+        (self.dir / "heartbeat").touch()
+        self.writes: list[Callable[[], None]] = []  # one stage change after each poll, as the runner would make
+
+        def local(cmd: str, **kw: object) -> subprocess.CompletedProcess:
+            res = subprocess.run(["bash", "-c", cmd], **kw)
+            if self.writes:
+                self.writes.pop(0)()
+            return res
+
+        mock.patch.object(self.stage, "_ssh", side_effect=local).start()
+        mock.patch.object(ev, "POLL_S", 0.0).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def append(self, text: str) -> Callable[[], None]:
+        def write() -> None:
+            with (self.dir / "log").open("a") as f:
+                f.write(text)
+
+        return write
+
+    def end(self, rc: int) -> Callable[[], None]:
+        return lambda: (self.dir / "status").write_text(f"{rc}\n") and None
+
+    def poll(self, timeout: float = 0.0, stall: float = 0.0) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = ev.poll_run(self.stage, timeout, stall)
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_the_log_streams_once_in_order_and_the_status_ends_it(self) -> None:
+        self.writes = [self.append("one\n"), lambda: None, self.append("two\n"), self.end(3)]
+        rc, out = self.poll()
+        self.assertEqual((rc, out), (3, "one\ntwo\n"))
+        self.assertTrue(self.stage.dead)
+
+    def test_a_traceback_split_across_polls_fails_an_exit_0(self) -> None:
+        self.writes = [self.append("Traceback (most rec"), self.append("ent call last):\nboom\n"), self.end(0)]
+        rc, out = self.poll()
+        self.assertEqual(rc, 1)
+        self.assertIn("printed a Python traceback", out)
+
+    def test_a_runner_that_stopped_beating_ended_under_its_hold(self) -> None:
+        mock.patch.object(ev, "BEAT_STALE_S", 0.0).start()  # an unchanged mtime, whatever the clocks say
+        rc, out = self.poll()
+        self.assertEqual(rc, 1)
+        self.assertIn("heartbeat has not moved", out)
+
+    def test_a_timeout_kills_the_run_and_reads_its_last_words(self) -> None:
+        self.writes = [lambda: None, self.append("stopping\n")]
+        with mock.patch.object(self.stage, "kill", return_value=True) as kill:
+            rc, out = self.poll(timeout=0.01)
+        self.assertEqual(rc, ev.TIMED_OUT)
+        kill.assert_called_once()
+        self.assertIn("stopping\n[res] timed out", out)
+
+    def test_a_character_split_across_polls_stays_whole(self) -> None:
+        raw = "\u00e9t\u00e9\n".encode()
+
+        def half(part: bytes) -> Callable[[], None]:
+            def write() -> None:
+                with (self.dir / "log").open("ab") as f:
+                    f.write(part)
+
+            return write
+
+        self.writes = [half(raw[:1]), half(raw[1:]), self.end(0)]
+        self.assertEqual(self.poll(), (0, "\u00e9t\u00e9\n"))
+
+    def test_an_unreachable_login_gives_up_without_killing(self) -> None:
+        mock.patch.object(self.stage, "_ssh", return_value=subprocess.CompletedProcess([], 255, b"", b"")).start()
+        mock.patch.object(ev, "POLL_LOST_S", 0.0).start()
+        with mock.patch.object(self.stage, "kill") as kill:
+            rc, _ = self.poll()
+        self.assertEqual(rc, 255)
+        kill.assert_not_called()
+        self.assertFalse(self.stage.dead, "the caller's cleanup still tries to stop it")
+
+
 if __name__ == "__main__":
     unittest.main()

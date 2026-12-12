@@ -63,7 +63,7 @@ users when it has --min-free-gb free), --share-mine (the same, but only beside y
 NAME/<path> or NAME:<path>, ahead of a local file of that name), --checkpoint, --env, --timeout,
 --stall, --detach, --gpus N (N cards of one held SLURM node, one torchrun rank each; needs --on <node>), --cpus N,
 --venv, --root (an Isaac Lab install root's venv, e.g. an ssh box's 3.x root), --jobs/--out
-(a job list over lease:A,B,...); `pls run --on any --help`
+(a job list over lease:A,B,...; with --detach its SLURM jobs hold no SSH session while they run); `pls run --on any --help`
 describes them.
 
 CPU-only runs (--cpus N, --on <ssh host>): no card is leased; the run sees no GPU (CUDA_VISIBLE_DEVICES=""), is

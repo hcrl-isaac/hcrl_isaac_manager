@@ -8,6 +8,7 @@ or a tree of the ``--wt`` repos over it.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import fcntl
 import hashlib
@@ -1793,6 +1794,9 @@ def _kill_local_group(proc: subprocess.Popen) -> bool:
 
 
 LEASE_CHECK_S = 60.0  # how often a run looks for a reservation its lease yields to
+POLL_S = 10.0  # how often a polled run (--poll) reads its log and status, one short SSH session each
+POLL_LOST_S = 300.0  # a polled run whose polls all fail this long has lost its login's SSH connection
+BEAT_STALE_S = 120  # a SLURM runner's heartbeat unchanged this long, with no status, means its hold ended under it
 
 
 def lease_notice(lease_id: str, holder: str) -> str:
@@ -1870,6 +1874,92 @@ def run(stage: Stage, argv: list[str], timeout: float, stall: float, lease: tupl
         print("[res] the script exited 0 but printed a Python traceback; reporting failure", file=sys.stderr)
         return 1
     return rc
+
+
+def poll_run(stage: Stage, timeout: float, stall: float, lease: tuple[str, str] = ("", "")) -> int:
+    """Follow a detached SLURM run by polling its log and status, so it holds no SSH session between polls.
+
+    Args:
+        stage: The stage whose runner was started detached.
+        timeout: Seconds before the run is killed (0 = none).
+        stall: Seconds without output before the run is killed (0 = none).
+        lease: (lease id, holder) of the card, to announce a reservation or move notice in the output.
+
+    Returns:
+        As ``run``: the script's exit status, 1 for a traceback with status 0 or a runner that died, 124 when it was
+        killed, 255 when the login stayed unreachable.
+    """
+    d = shlex.quote(stage.dir)
+    start = last = checked = ok_at = beat_at = time.monotonic()
+    off, tail, saw_traceback, said, beat = 0, "", False, "", ""
+    utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")  # a character split across two polls stays whole
+
+    def read() -> tuple[str, str] | None:
+        """One poll: print the log's new bytes; return (status, heartbeat mtime), or None when ssh failed."""
+        nonlocal off, last, tail, saw_traceback
+        # status before size: once the status is written the log is complete, so this read takes all of it
+        cmd = (
+            f"s=$(cat {d}/status 2>/dev/null); n=$(stat -c %s {d}/log 2>/dev/null || echo 0); "
+            f"m=$(stat -c %Y {d}/heartbeat 2>/dev/null); "
+            f'echo "$s $n $m"; [ "$n" -gt {off} ] && tail -c +{off + 1} {d}/log | head -c $((n - {off})); true'
+        )
+        res = stage._ssh(cmd, capture_output=True)
+        head, _, body = res.stdout.partition(b"\n")
+        fields = head.decode(errors="replace").split(" ")
+        if res.returncode != 0 or len(fields) != 3 or not fields[1].isdigit():
+            return None
+        body = body[: max(0, int(fields[1]) - off)]
+        if body:
+            off += len(body)
+            last = time.monotonic()
+            text = utf8.decode(body)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            saw_traceback |= TRACEBACK in tail + text  # a marker split across two polls
+            tail = (tail + text)[-len(TRACEBACK) :]
+        return fields[0], fields[2]
+
+    while True:
+        got = read()
+        now = time.monotonic()
+        if got is not None:
+            ok_at = now
+            status, mtime = got
+            if mtime != beat:  # the heartbeat's own clock moved; the node's and the login's clocks may differ
+                beat, beat_at = mtime, now
+            if status:
+                stage.dead = True
+                rc = int(status) if status.lstrip("-").isdigit() else 1
+                if rc == 0 and saw_traceback:
+                    print(
+                        "[res] the script exited 0 but printed a Python traceback; reporting failure", file=sys.stderr
+                    )
+                    return 1
+                return rc
+            if now - beat_at > BEAT_STALE_S:
+                stage.dead = True
+                print(f"[res] the run's heartbeat has not moved for {now - beat_at:.0f} s and it wrote no status: its"
+                      " hold or node ended under it", file=sys.stderr)  # fmt: skip
+                return 1
+        elif now - ok_at > POLL_LOST_S:
+            print(f"[res] could not reach {stage.t.ssh} for {POLL_LOST_S / 60:.0f} min; the run may still be going"
+                  f" in {stage.dir}", file=sys.stderr)  # fmt: skip
+            return 255
+        if lease[0] and now - checked >= LEASE_CHECK_S:
+            checked = now
+            notice = lease_notice(*lease)
+            if notice and notice.split(":")[0] != said.split(":")[0]:  # each kind of notice once
+                print(notice, file=sys.stderr, flush=True)
+            said = notice or said
+        why = "timed out" if timeout and now - start > timeout else ""
+        why = why or ("stalled (no output)" if stall and now - last > stall else "")
+        if why:
+            gone = stage.kill()
+            read()  # the runner's last words as it stopped
+            state = "gone" if gone else "STILL RUNNING, check the card"
+            print(f"[res] {why}; killed the run ({state})", file=sys.stderr)
+            return TIMED_OUT
+        time.sleep(POLL_S)
 
 
 def slurm_profile(report_pool: str, job: str, pools: list[Pool]) -> Pool:
@@ -2509,7 +2599,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
     # a run on a lease another run may hold too: note it there, so that run's end does not release the card under it
     joins = sorted(reused | ({args.lease} if args.lease and not args.cpus else set()))
     _set_joined(joins, add=True)
-    rc, stage, detached, staging, slot = 1, None, False, None, None
+    rc, stage, detached, staging, slot, polled = 1, None, False, None, None, False
     handlers = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         if pool is None:  # inside the try, so a refusal still releases the lease
@@ -2653,6 +2743,15 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             elif wants_async_recorder(args, script, run_args):
                 print(f"[res] NO RECORDER yet: --no-watch arms none; `pls run --watch --holder {args.holder}` arms"
                       " it once the run trains", file=sys.stderr)  # fmt: skip
+        elif args.poll and t.kind == "slurm":  # started detached, then followed with no session held between polls
+            stage.start_detached(fill_checkpoints(run_args, paths))
+            polled = True
+            slot.release()
+            print(f"[res] running {os.path.basename(script)} on {t.where} (stage {stage.dir}), its log read every"
+                  f" {POLL_S:.0f} s", file=sys.stderr)  # fmt: skip
+            held = taken.id if taken is not None else args.lease or ""
+            stall = DEFAULT_STALL_S if args.stall is None else args.stall
+            rc = poll_run(stage, args.timeout, stall, (held, args.holder))
         else:
             print(f"[res] running {os.path.basename(script)} on {t.where} (stage {stage.dir})", file=sys.stderr)
             held = taken.id if taken is not None else args.lease or ""
@@ -2674,7 +2773,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if detached:  # the run owns its stage and lease now
             sys.exit(rc)
         gone = True
-        if stage is not None and stage.proc is not None and not stage.dead:
+        if stage is not None and (stage.proc is not None or polled) and not stage.dead:
             gone = stage.kill()
             print(f"[res] stopped the run ({'gone' if gone else 'STILL RUNNING, check the card'})", file=sys.stderr)
         if stage is not None:
@@ -2737,6 +2836,8 @@ def parser() -> argparse.ArgumentParser:
     )
     ev.add_argument("--no-recorder", action="store_true", help="--detach: arm no async recorder for an async train run")
     ev.add_argument("--cmd", action="store_true", help=argparse.SUPPRESS)  # script + its args are a command line
+    # a SLURM run started detached and followed by polling, so it holds no SSH session (`--jobs --detach` sets it)
+    ev.add_argument("--poll", action="store_true", help=argparse.SUPPRESS)
     # the card selectors and --wt come from `pls run --on/--wt` (see `pls run --help`), so they are not listed here
     ev.add_argument("--on", help=argparse.SUPPRESS)  # host:gpu, host:job:gpu, or local:<gpu>
     ev.add_argument("--any", action="store_true", help=argparse.SUPPRESS)
@@ -2820,7 +2921,8 @@ def parser() -> argparse.ArgumentParser:
         "--jobs",
         metavar="FILE",
         help="run the script once per job (JSON array or lines of {id, args, checkpoint, env}) across the leases"
-        " lease:A,B,...: one worker per card, a job's args after the common ones",
+        " lease:A,B,...: one worker per card, a job's args after the common ones. With --detach, each SLURM job"
+        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions",
     )
     ev.add_argument("--out", metavar="DIR", help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok)")
     ev.add_argument(
@@ -2949,11 +3051,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.jobs:
         import batch
 
-        if not args.lease or args.on or args.any or args.detach or not args.out:
-            sys.exit("[res] --jobs runs on held cards: --on lease:A,B,... and --out DIR (no --any, --detach)")
+        if not args.lease or args.on or args.any or not args.out:
+            sys.exit("[res] --jobs runs on held cards: --on lease:A,B,... and --out DIR (no --any)")
         pre = argv[: argv.index("--")] if "--" in argv else argv
         pre = pre[:-1] if pre and pre[-1] == args.script else pre  # the script comes after the shared options
-        sys.exit(batch.run_batch(pre, args.lease.split(","), args.jobs, args.out, args.script, args.script_args))
+        leases = args.lease.split(",")
+        sys.exit(batch.run_batch(pre, leases, args.jobs, args.out, args.script, args.script_args, args.detach))
     try:
         pools = res.load_pools()
     except Exception as exc:  # a broken inventory must say so, not print a traceback
