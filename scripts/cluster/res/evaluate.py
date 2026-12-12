@@ -530,8 +530,6 @@ def lfs_pointers(src: str) -> list[str]:
 
 
 TOOL_REPOS = ("hcrl_sim2real",)  # package repos outside the worktree set that runs (and --venv tools) import
-# robot deployment repos that hcrl_sim2real's deploy sim reads (never installed): repo -> the variable it finds them by
-DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
 
 
 def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
@@ -570,7 +568,7 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
         Repo name -> path; asset repos (``*_robots``) are left to the target's own copies.
     """
     wenv = _worktree_env()
-    workspace_repos, WT_ONLY_REPOS = wenv.workspace_repos, wenv.WT_ONLY_REPOS
+    workspace_repos, WT_ONLY_REPOS, DEPLOY_REPOS = wenv.workspace_repos, wenv.WT_ONLY_REPOS, wenv.DEPLOY_REPOS
 
     resources = os.path.join(workspace, "resources")
     code, overridden = {}, False
@@ -2499,20 +2497,22 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             pythonpath, manifest, stage.tree = [], [use_tree(t, args.tree)], args.tree
         else:
             code = local_code(source, args.wt)
-            for dep in [r for r in DEPLOY_REPOS if r in code and t.kind != "local"]:
-                if pointers := lfs_pointers(code[dep]):  # its policies are LFS files the deploy sim loads
-                    sys.exit(
-                        f"[res] {dep} at {code[dep]} has {len(pointers)} git-lfs pointer(s), not content"
-                        f" ({', '.join(pointers[:3])}): run `git lfs pull` there"
+            deploy = {dep: var for dep, var in _worktree_env().DEPLOY_REPOS.items() if dep in code}
+            for dep in deploy if t.kind != "local" else ():  # only a deploy-sim run needs it, so it warns
+                if pointers := lfs_pointers(code[dep]):
+                    print(
+                        f"[res] WARNING: {dep} at {code[dep]} has {len(pointers)} git-lfs pointer(s), not content"
+                        f" ({', '.join(pointers[:3])}): a deploy sim cannot load them; run `git lfs pull` there",
+                        file=sys.stderr,
                     )
             pythonpath, manifest = stage.sync_code(
                 code, local_data(source, args.wt), args.root or "", args.cluster_assets
             )
-            # a shipped deployment repo is not always beside hcrl_sim2real (an ssh snapshot), so point its variable
             shipped = dict(zip(code, pythonpath[: len(code)], strict=True))
-            for dep, var in DEPLOY_REPOS.items():
-                if dep in shipped:
-                    env.setdefault(var, shipped[dep])
+            # found through its variable (an ssh snapshot is not beside hcrl_sim2real's), never imported
+            for dep, var in deploy.items():
+                env.setdefault(var, shipped[dep])
+            pythonpath = [p for p in pythonpath if p not in {shipped[dep] for dep in deploy}]
         with_paths = []  # the --with repos a SLURM container imports, after its own tree
         for name, (src, var) in siblings.items():  # a sibling repo, found through its variable and PYTHONPATH
             if t.kind == "local":
@@ -2546,9 +2546,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         elif repo in siblings:  # a --with repo's own file, from the run's work dir
             target_script, cwd = f"{container_path(t, env[siblings[repo][1]])}/{rel}", work
         elif repo:  # run the shipped repo's own file, from its root, so its sibling imports resolve
-            # the shipped repos lead pythonpath, each at its package root; importable asset repos (ssti_robots) follow
-            entries = dict(zip(code, pythonpath[: len(code)], strict=True)) if not args.tree else {}
-            root = f"/workspace/ext/{repo}" if args.tree else _worktree_env().repo_root(entries[repo], repo)
+            root = f"/workspace/ext/{repo}" if args.tree else _worktree_env().repo_root(shipped[repo], repo)
             target_script, cwd = f"{root}/{rel}", work
         else:
             put = stage.put(script, os.path.basename(script), mode=0o644)

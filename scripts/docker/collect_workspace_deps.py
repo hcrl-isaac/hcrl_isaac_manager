@@ -20,6 +20,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from worktree_env import DEPLOY_REPOS  # noqa: E402
+
 MANAGER_DIR = Path(__file__).resolve().parents[2]
 
 # Packages Isaac Lab's lock installs in the image venv; a PyPI torch would replace its +cu128/+cu130 build.
@@ -27,9 +30,6 @@ BASE_PROVIDED = {"torch", "torchvision", "isaaclab", "isaacsim"}
 
 # Nested packages outside the catalogue: only holosoma's retargeting package is a runtime dependency.
 NESTED_PACKAGES = ("holosoma/src/holosoma_retargeting",)
-
-# Robot deployment repos: the deploy sim stubs their on-robot imports (gamepad, keyboard, SDK), so the image needs none.
-DEPLOY_REPOS = ("booster-deploy",)
 
 
 def normalize(name: str) -> str:
@@ -121,6 +121,7 @@ def collect(resources: Path, repos: list[str]) -> tuple[dict[str, list[tuple[str
         Mapping of distribution name to (specifier, source repo) pairs, and the set of workspace
         package names to exclude as self-references.
     """
+    # the deploy sim stubs a deploy repo's on-robot imports (gamepad, keyboard, SDK), so the image needs none of them
     directories = [resources / name for name in repos if name not in DEPLOY_REPOS]
     directories += [resources / nested for nested in NESTED_PACKAGES]
 

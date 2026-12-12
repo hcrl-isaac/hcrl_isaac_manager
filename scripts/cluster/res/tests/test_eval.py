@@ -1590,11 +1590,17 @@ class EvalRunTest(Isolated):
     def test_the_deploy_repo_ships_and_its_variable_points_at_it(self) -> None:
         deploy = self.tmp / "ws" / "resources" / "booster-deploy"
         deploy.mkdir()
-        self.script.write_text("import os\nprint('ROOT', os.environ.get('BOOSTER_DEPLOY_ROOT'))\n")
+        self.script.write_text(
+            "import os\nprint('ROOT', os.environ.get('BOOSTER_DEPLOY_ROOT'))\nprint('PP', os.environ.get('PYTHONPATH'))\n"
+        )
         rc, out = self._eval("--any")
         self.assertEqual(rc, 0, out)
         self.assertIn(f"ROOT {deploy}", out)
+        pythonpath = next(line for line in out.splitlines() if line.startswith("PP "))
+        self.assertNotIn("booster-deploy", pythonpath, "read through its variable, never imported")
+        self.assertIn("robot_rl", pythonpath)
         rc, out = self._eval("--any", "--env", "BOOSTER_DEPLOY_ROOT=/mine")
+        self.assertEqual(rc, 0, out)
         self.assertIn("ROOT /mine", out, "an explicit --env wins")
 
     def test_a_repo_script_runs_beside_an_importable_asset_repo(self) -> None:

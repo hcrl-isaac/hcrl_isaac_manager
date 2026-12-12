@@ -33,7 +33,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 - **`resources/hcrl_vlm/`**: VLM and video-model inference with no Isaac Lab import (text-to-video, frame
   embedders, video judges), present when a project depends on it (e.g. `rlzero`).
 - **`resources/booster-deploy/`**: the Booster robots' deployment code, which `hcrl_sim2real`'s deploy sim drives.
-  It comes with `hcrl_sim2real` and ships with every run's code (`BOOSTER_DEPLOY_ROOT`), but is never installed.
+  It comes with `hcrl_sim2real`, ships with every `pls run --on` run's code (`BOOSTER_DEPLOY_ROOT`), and is never
+  installed or imported.
 - **`resources/IsaacLab/`**: the Isaac Lab 3 source clone, at the ref in `workspace.defaults.yaml`.
 - Which repos are present: `workspace.defaults.yaml` (`always`, `available_projects`, `refs`) merged with the
   gitignored per-user `workspace.yaml`; `pls resolve` turns that into a flat `gitman.yaml` and fetches every repo.
