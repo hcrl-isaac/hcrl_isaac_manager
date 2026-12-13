@@ -159,24 +159,6 @@ pls run --on <host>:<gpu> --holder <you> -- video_recorder \
 | `--rerecord [<iter>]` | -- | Re-record recorded checkpoints: all, or those >= `iter` (`--rerecord_all` / `--rerecord_from` still work, deprecated). |
 | `--stochastic` | off | Record the policy **sampling** actions instead of the deterministic mean. |
 
-### Cron listener
-
-To run the async logger automatically, register a cron listener (every 30 min):
-
-```bash
-scripts/video_listener.sh add --task <task_name> --wandb_project <entity>/<project>
-```
-
-Remove it with:
-
-```bash
-scripts/video_listener.sh remove --task <task_name> --wandb_project <entity>/<project>
-```
-
-This installs a cron job that runs `hcrl_isaaclab/scripts/utils/log_evals_async.sh`, which activates
-the `ilab` venv, sources your W&B credentials, skips the pass if GPU 0 is >50% busy, and invokes
-`video_logger.py --mode async`. See `scripts/video_listener.sh --help` for all options.
-
 ## pls
 
 `pls` is the workspace command line (`src/hcrl_cli`), installed into the `ilab` venv by `pls deps`; `pls --help`
