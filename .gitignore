@@ -40,5 +40,10 @@ scripts/cluster/exports/
 # per-user compute overrides (login names, extra pools)
 /scripts/cluster/res/compute.local.toml
 
+# a manager worktree's links to the main checkout's local state (scripts/link_worktree_local.py)
+/resources
+/ilab
+/scripts/cluster/config
+
 # cloud profile (scripts/cloud/): one venv build at a time
 .cloud-setup.lock
