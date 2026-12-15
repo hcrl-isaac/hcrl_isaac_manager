@@ -170,7 +170,9 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   is done), and the recorder then scores the checkpoints it missed (log in
   `~/.local/state/hcrl_res/recorders/`; after a reboot, `pls run --watch` queues a live run's again). `pls res events` shows a recorder queued, started
   late or given up, and the run's watch reports one that gave up or was killed, at once and again when it ends. `--no-watch` returns at
-  launch; `--no-recorder` arms none.
+  launch; `--no-recorder` arms none. A run whose `--wt` set is gone (a resumed run's) gets its recorder from the
+  run's recorded commits. `pls run --watch [LEASE ...] --holder <you> --arm-recorders` only arms a recorder for each
+  run still waiting on one (one that gave up included), live or ended, and returns.
 - `video_recorder.py` and `video_logger.py` film Kit's RTX viewport, which draws an empty scene on a GB200, so their
   evals never upload: `pls run` refuses them there, before anything is staged, unless the pool sets `render = true`.
   A pool's `render = false` refuses them on any card; a `--video_format viser` pass (states) or `none` pass (a score

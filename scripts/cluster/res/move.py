@@ -160,7 +160,10 @@ def pin_code(stage: ev.Stage, tag: str) -> tuple[str, list[tuple[str, str]]]:
     if not refs.get("repos"):
         sys.exit("[move] the run recorded no code commits (pls_refs.repos), so its code cannot be rebuilt")
     workspace = ev.local_workspace()
-    code = ev.local_code(workspace, refs.get("wt") or "")
+    try:
+        code = ev.local_code(workspace, refs.get("wt") or "")
+    except SystemExit:  # its set is gone (a resume's pinned set): the recorded commits still rebuild every repo
+        code = {**ev.local_code(workspace, ""), **dict.fromkeys(ev._worktree_env().WT_ONLY_REPOS, "")}
     made: list[tuple[str, str]] = []
     for recorded, ran in refs.get("repos", {}).items():
         repo = _current_repo(recorded)

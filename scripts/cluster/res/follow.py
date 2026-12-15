@@ -303,6 +303,13 @@ def _pin_for_queue(stage: Stage, run: str) -> tuple[str, list]:
     return wt, made
 
 
+def _set_gone(wt: str) -> bool:
+    """Whether no repo of this workspace has worktree set ``wt`` any more."""
+    import evaluate
+
+    return not any(Path(evaluate.local_workspace(), "resources").glob(f"*/worktrees/{wt}"))
+
+
 def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Callable = subprocess.Popen) -> bool:
     """Arm ``stage``'s run a recorder, or queue one for the next recorder card that frees; True when one started."""
     with recorder_turn(run) as log:
@@ -312,14 +319,25 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
         if recorder_state(run).get("kind") == "recorder_started":
             print(f"[res] {run}'s queued recorder already started", file=sys.stderr)
             return False
+        made: list = []
+        rebuilt = bool(wt) and _set_gone(wt)
+        if rebuilt:  # a resume's set goes once its relaunch is in: rebuild the code the run ran
+            try:
+                wt, made = _pin_for_queue(stage, run)
+            except SystemExit as e:
+                recorder_event("recorder_gave_up", run, holder, why=f"its code set {wt} is gone: {e}")
+                print(f"[res] NO RECORDER for {run}: its code set {wt} is gone: {e}", file=sys.stderr)
+                return False
         armed, why = _arm_once(stage, run, holder, wt, pools)
         if armed:
+            import move
+
+            move.unpin(made)  # the recorder runs from its staged copy
             return True
-        made: list = []
         try:
             if why == NO_POOL:
                 sys.exit("there is no pool to queue for")
-            pinned, made = _pin_for_queue(stage, run)
+            pinned, made = (wt, made) if rebuilt else _pin_for_queue(stage, run)
             job = {"kind": stage.t.kind, "ssh": stage.t.ssh, "ssh_opts": list(stage.t.ssh_opts), "dir": stage.dir}
             job |= {"run": run, "holder": holder, "wt": pinned, "made": made}
             recorder_event("recorder_queued", run, holder, why=why, log=log.name)
@@ -523,6 +541,33 @@ def rewatch(
     for label, rc in sorted(codes.items()):
         print(f"[res] {label}: {'finished' if rc == 0 else f'exit {rc}'}", file=sys.stderr)
     return max(codes.values(), default=0)
+
+
+def rearm(stages: list[tuple[str, Stage]], arm: Callable) -> int:
+    """Arm a recorder for each run still waiting on the one its launch asked for, live or ended, without a watch.
+
+    Returns:
+        0 once every such run has a recorder started or queued, else 1.
+    """
+    rc, waiting = 0, 0
+    for lease_id, stage in stages:
+        label = f"{lease_id}/{os.path.basename(stage.dir)}"
+        if not wants_recorder(stage):
+            continue
+        waiting += 1
+        got = started(stage, deadline_s=0)  # the W&B run of any run that logged an iteration, ended or not
+        if not got or not got[0]:
+            print(f"[res] {label}: no W&B run read from its log (none logged, or its host did not answer)",
+                  file=sys.stderr)  # fmt: skip
+            rc = 1
+            continue
+        print(f"[res] {label}: arming a recorder for {got[0]}", file=sys.stderr)
+        arm(stage, got[0])
+        if not wants_recorder(stage) or recorder_state(got[0]).get("kind") in ("recorder_queued", "recorder_started"):
+            continue
+        rc = 1
+    print(f"[res] {waiting} of {len(stages)} run(s) waited on a recorder", file=sys.stderr)
+    return rc
 
 
 def after_launch(stage: Stage, args: argparse.Namespace, script_args: list[str], pools: list) -> int:
