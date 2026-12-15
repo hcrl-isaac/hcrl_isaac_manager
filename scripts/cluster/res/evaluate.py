@@ -1174,7 +1174,7 @@ def container_path(t: Target, path: str) -> str:
 HEARTBEAT_S = 2  # a SLURM runner touches <stage>/heartbeat this often while its script runs
 DRAIN_S = 60  # how long a SLURM runner waits for the card's processes to go after its script ends
 START_S = 1200  # how long a detached SLURM run may take to reach its runner (a first .sif copy to the node, boot)
-BEAT_POLL_S = 3.0  # how often a detached SLURM launch checks for its runner's first heartbeat
+BEAT_LOST = 3  # ssh failures in a row (POLL_S apart) that end a detached SLURM launch's wait for its first heartbeat
 STOP_WAIT_S = 90  # how long a stop waits for the runner's status: its TERM/KILL (~10 s) plus the drain
 
 
@@ -1707,13 +1707,15 @@ class Stage:
 
     def _first_beat(self) -> bool:
         """Wait up to START_S for the SLURM runner's first heartbeat, one short SSH session per check."""
-        check, deadline = f"[ -e {shlex.quote(self.dir)}/heartbeat ]", time.monotonic() + START_S
+        check, deadline, lost = f"[ -e {shlex.quote(self.dir)}/heartbeat ]", time.monotonic() + START_S, 0
         while True:
-            if self.sh(check) == 0:  # 255 (no free session on the login) is retried like a missing heartbeat
+            rc = self.sh(check)
+            if rc == 0:
                 return True
-            if time.monotonic() >= deadline:
+            lost = lost + 1 if rc == 255 else 0  # a busy login refuses a session now and then; a lost one, every time
+            if lost >= BEAT_LOST or time.monotonic() >= deadline:
                 return False
-            time.sleep(BEAT_POLL_S)
+            time.sleep(POLL_S)
 
     def _exec_cmd(self, argv: list[str], *opts: str) -> tuple[list[str], dict[str, str]]:
         """`develop exec` of this stage's run.sh in the staged tree, on the target's job."""

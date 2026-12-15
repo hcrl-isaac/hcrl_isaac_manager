@@ -4,6 +4,7 @@ batch job, or on Ray."""
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import os
 import shutil
@@ -147,18 +148,24 @@ def _is_name(script: str) -> bool:
 
 def _resources() -> Path:
     """This checkout's resources/, or the main checkout's when `pls` runs from a manager worktree that has none."""
-    own = ROOT / "resources"
+    return _resources_of(ROOT)
+
+
+@functools.cache
+def _resources_of(root: Path) -> Path:
+    own = root / "resources"
     if own.is_dir():
         return own
     try:  # git is absent in some images
-        common = subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True,
             text=True,
-        ).stdout.strip()
+        )
     except OSError:
         return own
-    return Path(common).parent / "resources" if common else own
+    common = Path(res.stdout.strip())
+    return common.parent / "resources" if res.returncode == 0 and common.is_absolute() and common.is_dir() else own
 
 
 def _repo_path(script: str) -> tuple[str, str] | None:
@@ -197,7 +204,7 @@ def _data_repos(wt: str) -> list[str]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "cluster" / "res"))
     import evaluate
 
-    return sorted(evaluate.local_data(str(ROOT), wt))
+    return sorted(evaluate.local_data(str(_resources().parent), wt))
 
 
 def _resources_view(wt: str, resources: str, paths: dict[str, str]) -> str:

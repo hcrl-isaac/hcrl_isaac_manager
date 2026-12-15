@@ -209,6 +209,28 @@ sys.exit(1)
         ran = sorted(self.out.glob("*.status"), key=lambda p: p.stat().st_mtime_ns)
         self.assertEqual([p.stem for p in ran], ["j1", "j4", "j2"])
 
+    def test_an_empty_read_mid_save_keeps_the_list_and_a_dropped_failure_still_fails_the_batch(self) -> None:
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text("\n".join(json.dumps({"id": i, "args": [i]}) for i in ("bad1", "j2", "j3")))
+        (self.dir / "fake_evaluate.py").write_text(  # bad1 empties the file, as an editor's save may for a moment
+            f"import pathlib, sys\nif 'bad1' in sys.argv:\n    pathlib.Path({str(jobs)!r}).write_text('')\n"
+            "    sys.exit(1)\n"
+        )
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = batch.run_batch(["--holder", "B"], ["L1"], str(jobs), str(self.out), "s.py", [])
+        self.assertEqual((self.status("j2"), self.status("j3")), ("ok", "ok"), "the last good list ran on")
+        self.assertIn("reads empty", err.getvalue())
+        self.assertEqual(rc, 1, "bad1 failed, though the file no longer lists it")
+        self.assertIn("not ok: bad1", err.getvalue())
+
+    def test_a_card_whose_run_may_still_hold_it_stays_marked(self) -> None:
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text(json.dumps({"id": "lost1", "args": ["--lost"]}))
+        with mock.patch.object(batch, "_mark_leases") as mark, contextlib.redirect_stderr(io.StringIO()):
+            batch.run_batch(["--holder", "B"], ["L1"], str(jobs), str(self.out), "s.py", [], True)
+        cleared = [c.args[0] for c in mark.call_args_list if c.args[1] == 0]
+        self.assertEqual(cleared, [["L1"]], "its worker leaves the mark; only the batch's end clears it")
+
     def test_a_drain_file_stops_new_jobs_on_the_cards_it_names(self) -> None:
         self.seed("L1")
         jobs = self.dir / "jobs.jsonl"

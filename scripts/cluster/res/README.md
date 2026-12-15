@@ -55,7 +55,7 @@ pls res claim box1:0 --share --min-free-gb 10 --holder "<holder>"      # a small
   that is already yours refuses and names the lease only as `--on lease:<id>`, so it can never be read as a new
   claim: claims are not shared.
 - A `--jobs` batch reads its job file again before each pick, so editing the file reorders, adds or drops jobs not
-  yet started. `touch <out>/DRAIN` stops new picks while running jobs finish (one lease id per line drains only those
+  yet started (write the new list to another file and `mv` it over the old one, so no pick reads half a save). `touch <out>/DRAIN` stops new picks while running jobs finish (one lease id per line drains only those
   cards), so a higher-priority run can take cards as jobs end; a rerun refuses until DRAIN is removed.
 
 - A claim probes first and succeeds only on cards it sees as free that nobody holds; all named cards or none.

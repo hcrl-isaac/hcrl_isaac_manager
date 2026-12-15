@@ -32,14 +32,16 @@ def _resources_dir() -> str:
     if os.path.isdir(own):
         return own
     try:  # git is absent in some images
-        common = subprocess.run(
+        res = subprocess.run(
             ["git", "-C", MANAGER_DIR, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True,
             text=True,
-        ).stdout.strip()
+        )
     except OSError:
         return own
-    return os.path.join(os.path.dirname(common), "resources") if common else own
+    common = res.stdout.strip()
+    ok = res.returncode == 0 and os.path.isabs(common) and os.path.isdir(common)
+    return os.path.join(os.path.dirname(common), "resources") if ok else own
 
 
 RESOURCES_DIR = _resources_dir()

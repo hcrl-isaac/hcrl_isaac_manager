@@ -189,39 +189,45 @@ def run_batch(
     shared = shared_options(argv) + (["--poll"] if detach else [])
     lock, procs, stopping = threading.Lock(), {}, threading.Event()
     counts = {"ok": 0, "failed": 0}
-    started: set[str] = set()  # this batch's jobs, whatever their end: none runs twice in one batch
+    started: dict[str, Job] = {}  # this batch's jobs, whatever their end: none runs twice in one batch
     current = {"jobs": jobs, "bad": ""}
 
     def pick() -> Job | None:
         """The first job of the job file as it is now that is neither ok nor started, else None; under ``lock``."""
         try:
-            current["jobs"], current["bad"] = parse_jobs(jobs_file), ""
+            fresh = parse_jobs(jobs_file)
+            if not fresh and current["jobs"]:
+                raise JobFileError(f"--jobs {jobs_file} reads empty (an edit being saved?)")
+            current["jobs"], current["bad"] = fresh, ""
         except JobFileError as exc:  # a half-written edit: keep the last good list, and say so once
             if current["bad"] != str(exc):
                 print(f"[res] batch: {exc}; picking from the last good job list", file=sys.stderr)
                 current["bad"] = str(exc)
         for job in current["jobs"]:
             if job.id not in started and status(out, job) != "ok":
-                started.add(job.id)
+                started[job.id] = job
                 return job
         return None
 
     def worker(lease: str) -> None:
+        held = False
         try:
-            work(lease)
+            held = work(lease)
         finally:  # a card this batch no longer uses is free for the holder's next run, and lapses as any other
-            _mark_leases([lease], 0)
+            if not held:
+                _mark_leases([lease], 0)
 
-    def work(lease: str) -> None:
+    def work(lease: str) -> bool:
+        """Run jobs on ``lease`` until none is left; True when it stops with a run that may still hold the card."""
         fails = 0
         while not stopping.is_set():
             if draining(out, lease):
                 print(f"[res] batch: DRAIN in {out}: lease {lease}'s worker takes no more jobs", file=sys.stderr)
-                return
+                return False
             with lock:
                 job = pick()
             if job is None:
-                return
+                return False
             (out / f"{job.id}.status").write_text(f"running on lease {lease}\n")
             start = time.time()
             with open(out / f"{job.id}.log", "w") as log:
@@ -250,11 +256,11 @@ def run_batch(
             if detach and rc == 255:  # a polled job that lost its login may still hold the card
                 print(f"[res] batch: lost the login during {job.id}; lease {lease}'s worker stops, since its run may"
                       " still hold the card", file=sys.stderr)  # fmt: skip
-                return
+                return True
             fails = 0 if rc == 0 else fails + 1
             if fails >= MAX_FAILS_IN_A_ROW:
                 print(f"[res] batch: lease {lease} failed {fails} jobs in a row; its worker stops", file=sys.stderr)
-                return
+                return False
 
     def stop(signum: int, _frame: object) -> None:
         stopping.set()
@@ -275,7 +281,9 @@ def run_batch(
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
         _mark_leases(leases, 0)
-    jobs = current["jobs"]
+    # the file as it is now, plus any job this batch started that an edit has since dropped
+    listed = {j.id for j in current["jobs"]}
+    jobs = current["jobs"] + [j for i, j in started.items() if i not in listed]
     left = [j.id for j in jobs if status(out, j) != "ok"]
     print(f"[res] batch: {len(jobs) - len(left)} of {len(jobs)} ok" + (f"; not ok: {', '.join(left)}" if left else ""),
           file=sys.stderr)  # fmt: skip

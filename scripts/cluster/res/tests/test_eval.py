@@ -2033,7 +2033,7 @@ class LaunchSlotTest(unittest.TestCase):
         with (
             mock.patch.object(stage, "_exec_cmd", return_value=(["true"], {})),
             mock.patch.object(stage, "sh", side_effect=sh),
-            mock.patch.object(ev, "BEAT_POLL_S", 0.01),
+            mock.patch.object(ev, "POLL_S", 0.01),
         ):
             stage.start_detached(["--x"], slot.release)
         self.assertEqual(checks, [True, True, True], "every check runs with the slot free")
@@ -2041,13 +2041,21 @@ class LaunchSlotTest(unittest.TestCase):
         with (
             mock.patch.object(stage, "_exec_cmd", return_value=(["true"], {})),
             mock.patch.object(stage, "sh", return_value=1) as never,
-            mock.patch.object(ev, "BEAT_POLL_S", 0.01),
+            mock.patch.object(ev, "POLL_S", 0.01),
             mock.patch.object(ev, "START_S", 0.05),
             self.assertRaises(SystemExit) as ctx,
         ):
             stage.start_detached([])
         self.assertIn("did not start", str(ctx.exception.code))
         never.assert_called_with("touch /s/res-eval/" + stage.dir.rsplit("/", 1)[1] + "/stop")
+        with (
+            mock.patch.object(stage, "_exec_cmd", return_value=(["true"], {})),
+            mock.patch.object(stage, "sh", return_value=255) as lost,
+            mock.patch.object(ev, "POLL_S", 0.01),
+            self.assertRaises(SystemExit),
+        ):
+            stage.start_detached([])
+        self.assertEqual(lost.call_count, ev.BEAT_LOST + 1, "a lost login ends the wait (then the stop attempt)")
 
     def test_an_ssh_failure_names_its_cause_once(self) -> None:
         t = mock.Mock(ssh="u@login", ssh_opts=["-o", "x"])
