@@ -248,12 +248,20 @@ class QueueTest(unittest.TestCase):
             mock.patch("resume.EVENTS", Path(tmp.name) / "events.jsonl"),
             mock.patch("inventory.load_pools", lambda: self.POOLS),
             mock.patch("evaluate.local_workspace", lambda: tmp.name),
-            mock.patch("evaluate.local_code", lambda ws, wt: {"ssti_tasks": str(self.repo)}),
+            mock.patch("evaluate.local_code", self.local_code),
             mock.patch.object(follow, "films_viser", lambda run: False),
             mock.patch("sys.stderr", self.err),
         ):
             p.start()
             self.addCleanup(p.stop)
+
+    def local_code(self, ws: str, wt: str) -> dict[str, str]:
+        if wt and not (self.repo / "worktrees" / wt).exists():
+            raise SystemExit(f"[res] --wt {wt}: no repo under {ws}/resources has worktrees/{wt}")
+        return {"ssti_tasks": str(self.repo)}
+
+    def drop_launch_set(self) -> None:
+        self.git("worktree", "remove", "--force", str(self.repo / "worktrees" / "resume-1"))
 
     def record(self) -> None:
         Path(self.stage.dir, "wandb_config.yaml").write_text(json.dumps({"pls_refs": {"value": self.refs}}))
@@ -404,6 +412,42 @@ class QueueTest(unittest.TestCase):
         follow.watch(self.stage, "e/p/r", 600, "kick", lambda cmd, env: _rc(0))
         self.assertIn("its queue process is gone", self.err.getvalue())
         self.assertNotIn("still waits", self.err.getvalue())
+
+    def test_a_run_whose_launch_set_is_gone_is_armed_from_the_code_it_ran(self) -> None:
+        self.drop_launch_set()
+        with self.launches(self.STARTED):
+            self.assertTrue(follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=self.no_spawn))
+        self.assertEqual(self.code, ["ran"])
+        self.assertFalse(self.pinned.exists(), "the started recorder runs from its staged copy")
+        self.assertEqual(self.note.read_text().strip(), "larg-a40 /var/rec/ab")
+
+    def test_a_run_whose_launch_set_is_gone_queues_on_the_code_it_ran(self) -> None:
+        self.drop_launch_set()
+        with self.launches(self.FULL):
+            self.assertFalse(follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=self.spawn))
+        self.assertEqual((self.code, json.loads(self.spawned[0][0][-1])["wt"]), (["ran"], "recorder-r"))
+        self.assertEqual(self.queue(self.STARTED), (0, []))
+        self.assertEqual(self.code, ["ran"])
+        self.assertFalse(self.pinned.exists())
+        self.assertEqual(self.kinds(), ["recorder_queued", "recorder_started"])
+
+    def test_a_recorder_that_gave_up_on_a_gone_set_is_rearmed(self) -> None:
+        self.drop_launch_set()
+        follow.recorder_event("recorder_gave_up", "e/p/r", "S", why="no repo under /w/resources has worktrees/resume-1")
+        Path(self.stage.dir, "log").write_text(f"{URL}\nLearning iteration 5/10\n")
+        arm = functools.partial(self.arm_with, "resume-1")
+        with self.launches(self.STARTED):
+            self.assertEqual(follow.rearm([("L1", self.stage)], arm), 0)
+        self.assertEqual(self.code, ["ran"])
+        self.assertFalse(follow.wants_recorder(self.stage))
+        with self.launches():
+            self.assertEqual(follow.rearm([("L1", self.stage)], arm), 0, "a run with a recorder is left alone")
+
+    def spawn(self, cmd: list[str], **k: object) -> None:
+        self.spawned.append((cmd, k))
+
+    def arm_with(self, wt: str, stage: SimpleNamespace, run: str) -> None:
+        follow.arm_for(stage, run, "S", wt, self.POOLS, spawn=self.no_spawn)
 
     def test_a_run_has_one_queue_whose_lock_passes_to_its_process(self) -> None:
         procs = []

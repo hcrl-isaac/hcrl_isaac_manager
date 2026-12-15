@@ -2977,6 +2977,11 @@ def main(argv: list[str] | None = None) -> None:
         )
         wp.add_argument("--watch", nargs="*", default=[], metavar="LEASE", help="leases to watch (default: all yours)")
         wp.add_argument("--holder", required=True, help="your holder name (must match the leases)")
+        wp.add_argument(
+            "--arm-recorders",
+            action="store_true",
+            help="only arm a recorder for each run still waiting on the one its launch asked for, then return",
+        )
         wa = wp.parse_args(argv)
         pools = res.load_pools()
         with ls.locked_store() as leases:
@@ -3005,6 +3010,8 @@ def main(argv: list[str] | None = None) -> None:
             wt = given[-1] if given else ""
             follow.arm_for(stage, run, wa.holder, wt, pools)
 
+        if wa.arm_recorders:
+            sys.exit(follow.rearm(stages, arm))
         sys.exit(follow.rewatch(stages, arm=arm, holder=wa.holder))
     # `pls run --stop <lease> --holder <you>`: no script, no card to claim; a script's own --stop (after --) is its own
     if "--stop" in head:

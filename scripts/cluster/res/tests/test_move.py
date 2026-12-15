@@ -124,6 +124,24 @@ class PinTest(unittest.TestCase):
         move.unpin(made)
         self.assertFalse(pinned.exists())
 
+    def test_a_run_whose_set_is_gone_is_pinned_at_its_commits(self) -> None:
+        refs = {"pls_refs": {"value": {"repos": {"ssti_tasks": {"commit": "abc", "dirty": 0}}, "wt": "resume-1"}}}
+
+        def local_code(ws: str, wt: str) -> dict[str, str]:
+            if wt:
+                raise SystemExit(f"[res] --wt {wt}: no repo under {ws}/resources has worktrees/{wt}")
+            return {"ssti_tasks": "/w/resources/ssti_tasks"}
+
+        added = []
+        with (
+            mock.patch.object(move, "read_stage", lambda st, rel: json.dumps(refs) if rel.endswith("yaml") else "[]"),
+            mock.patch.object(move.ev, "local_workspace", lambda: "/w"),
+            mock.patch.object(move.ev, "local_code", local_code),
+            mock.patch.object(move.subprocess, "run", lambda cmd, **k: added.append(cmd) or mock.Mock(returncode=0)),
+        ):
+            self.assertEqual(move.pin_code(None, "recorder-r")[0], "recorder-r")
+        self.assertEqual(added[0][-2:], ["/w/resources/ssti_tasks/worktrees/recorder-r", "abc"])
+
     def test_a_wt_run_staged_into_a_tree_is_pinned_at_its_commits_not_left_on_the_default_tree(self) -> None:
         refs = {"pls_refs": {"value": {"repos": {"ssti_tasks": {"commit": "abc", "dirty": 0}},
                                        "tree": "res-eval-516913856d", "wt": "bl-fz-lift"}}}  # fmt: skip
