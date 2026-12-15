@@ -332,7 +332,8 @@ def load_board(max_age: float = REFRESH_S) -> dict:
     _write_json(path, board)
     q = f'subject:"{SUBJECT_TAG}"'
     ids = set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d")) | set(_list_ids(f'{q} subject:"project"', 200))
-    records = {mid: board["records"][mid] for mid in ids if mid in board["records"]}
+    fresh = stamp(now() - dt.timedelta(minutes=10))  # Gmail search can lag this machine's own sends by minutes
+    records = {mid: r for mid, r in board["records"].items() if mid in ids or (r and r.get("created", "") > fresh)}
     for n, mid in enumerate(sorted(ids - set(records), reverse=True)):  # mail never changes: each is fetched once
         if n >= FETCH_CAP:
             board["fetched"] = 0  # the rest come on the next call
@@ -694,7 +695,7 @@ def ack(args: argparse.Namespace) -> None:
         print(f"[announce] {args.id} is already acked by {me}")
         return
     record = {"kind": "ack", "item": args.id, "by": pid, "created": stamp(now())}
-    post(
+    record["_mid"] = post(
         record,
         f"ack {args.id} by {me}",
         f"{me} acknowledged {args.id}.",
@@ -702,6 +703,9 @@ def ack(args: argparse.Namespace) -> None:
         sender=(pid, me),
         to=((item["from"], name_of(item["from"], board["projects"])),),
     )
+    board["records"][record["_mid"]] = record  # so this machine sees the ack before Gmail's search does
+    board.update(build(board["records"].values()))
+    _write_json(CACHE / "board.json", board)
     print(f"[announce] acked {args.id}")
 
 

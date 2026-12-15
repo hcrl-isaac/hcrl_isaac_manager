@@ -329,6 +329,11 @@ class TestInbox(Base):
         an.ack(argparse.Namespace(id="i1", project=INFRA))
         self.assertEqual(self.mail[-1][0]["by"], INFRA)
 
+    def test_an_ack_leaves_the_inbox_at_once(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        an.ack(argparse.Namespace(id="i1", project=INFRA))
+        self.assertEqual(self.inbox(INFRA), "")
+
     def test_reply_acks_the_item(self) -> None:
         self.board = board(item("i1", [INFRA], frm=WMFB))
         args = an._subparser("reply").parse_args(["i1", "--project", "infra", "done"])
@@ -381,6 +386,14 @@ class TestBoard(unittest.TestCase):
                 self.assertEqual(rec.call_count, an.FETCH_CAP)
                 an.load_board()  # not throttled: the rest is still owed
                 self.assertEqual(rec.call_count, len(ids))
+
+    def test_own_recent_sends_survive_a_lagging_search(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
+            old = {"kind": "ack", "item": "a0", "by": BFM, "created": an.stamp(an.now() - dt.timedelta(hours=1))}
+            new = {"kind": "ack", "item": "a1", "by": BFM, "created": an.stamp(an.now())}
+            an._write_json(Path(tmp) / "board.json", {"fetched": 0, "records": {"m0": old, "m1": new}})
+            with mock.patch.object(an, "_list_ids", return_value=[]):
+                self.assertEqual(an.load_board()["acks"], [f"a1/{BFM}"])
 
 
 class TestInstallHook(Base):
