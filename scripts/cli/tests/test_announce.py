@@ -157,7 +157,7 @@ class TestSend(Base):
         it, message = self.send("--to", "manipulation BFM", "first")
         self.assertEqual((it["from_thread"], it["thread"]), ("cmsg_I1", None))
         an.reply(an._subparser("reply").parse_args(["q1", "the cfg field is spawn_height"]))
-        it, message = self.mail[-1]
+        it, message = self.mail[-2]  # then the ack
         self.assertEqual((it["to"], it["thread"], it["from_thread"]), ([BFM], "cmsg_B1", "cmsg_I1"))
         self.assertEqual(message, "infra -> manipulation BFM: the cfg field is spawn_height")
 
@@ -296,6 +296,52 @@ class TestBlocking(Base):
         self.assertEqual(subject, "ack b1 by world-model FB")
 
 
+class TestInbox(Base):
+    """A coordinator has no hook, so it checks its inbox each turn with --project and acks what it has acted on."""
+
+    def inbox(self, project: str | None = "infra") -> str:
+        with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+            an.inbox(argparse.Namespace(project=project))
+        return out.getvalue()
+
+    def test_lists_unacked_items_to_the_project_only(self) -> None:
+        self.board = board(
+            item("i1", [INFRA], frm=WMFB),
+            item("i2", [INFRA], frm=WMFB),
+            item("i3", [BFM], frm=WMFB),
+            item("i4", [INFRA], frm=WMFB, age=dt.timedelta(days=2)),
+            acks=["i2/" + INFRA],
+        )
+        text = self.inbox()
+        self.assertIn("announcement i1 from world-model FB", text)
+        self.assertNotIn("i2", text.replace(f"--project {INFRA}", ""))
+        self.assertNotIn("i3", text)
+        self.assertNotIn("i4", text)
+        self.assertIn(f"pls-announce ack <id> --project {INFRA}", text)
+
+    def test_silent_when_empty_and_refuses_without_a_project(self) -> None:
+        self.assertEqual(self.inbox(), "")
+        with self.assertRaisesRegex(an.AnnounceError, "--project"):
+            self.inbox(None)
+
+    def test_ack_by_project_flag(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        an.ack(argparse.Namespace(id="i1", project=INFRA))
+        self.assertEqual(self.mail[-1][0]["by"], INFRA)
+
+    def test_an_ack_leaves_the_inbox_at_once(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        an.ack(argparse.Namespace(id="i1", project=INFRA))
+        self.assertEqual(self.inbox(INFRA), "")
+
+    def test_reply_acks_the_item(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        args = an._subparser("reply").parse_args(["i1", "--project", "infra", "done"])
+        an.reply(args)
+        kinds = [(r["kind"], r.get("from"), r.get("by")) for r, _ in self.mail]
+        self.assertEqual(kinds, [("item", INFRA, None), ("ack", None, INFRA)])
+
+
 class TestBoard(unittest.TestCase):
     def test_build_from_mail_records(self) -> None:
         recs = [
@@ -340,6 +386,14 @@ class TestBoard(unittest.TestCase):
                 self.assertEqual(rec.call_count, an.FETCH_CAP)
                 an.load_board()  # not throttled: the rest is still owed
                 self.assertEqual(rec.call_count, len(ids))
+
+    def test_own_recent_sends_survive_a_lagging_search(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
+            old = {"kind": "ack", "item": "a0", "by": BFM, "created": an.stamp(an.now() - dt.timedelta(hours=1))}
+            new = {"kind": "ack", "item": "a1", "by": BFM, "created": an.stamp(an.now())}
+            an._write_json(Path(tmp) / "board.json", {"fetched": 0, "records": {"m0": old, "m1": new}})
+            with mock.patch.object(an, "_list_ids", return_value=[]):
+                self.assertEqual(an.load_board()["acks"], [f"a1/{BFM}"])
 
 
 class TestInstallHook(Base):
