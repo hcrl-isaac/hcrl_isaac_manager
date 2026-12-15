@@ -186,11 +186,12 @@ approves, which machine runs the tests and how it is capped) go in `CLAUDE.local
 ## Announcements between projects
 
 - Announcements go coordinator to coordinator: `pls announce --to "<project name>" "<text>"` reaches that project's
-  coordinator at its next wake (a hook hands it over once), and the coordinator passes it to the threads it concerns.
+  coordinator at its next turn, and the coordinator passes it to the threads it concerns. No hook is sure to run in a
+  coordinator, so it checks `pls-announce inbox --project <id>` each turn and acks what it has acted on.
   `--urgent --why "<what breaks>"` also reaches every running thread there, mid-turn; `--block run,stage --block-for
   1h` makes those verbs refuse for that project until it acks or the hour passes. `pls announce --help`.
 - Implementation details go thread to thread: `pls announce reply <id> "<text>"` reaches the thread that sent the item
-  (and its coordinator). Coordinators have no checkout and run `pls-announce` instead of `pls announce`.
+  (and its coordinator); a reply also acks the item. Coordinators have no checkout and run `pls-announce`.
 - **Urgent** means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads
   is changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal; don't
   under-use it either. Ack an urgent item once your project has acted on it (`pls announce ack <id>`).
