@@ -2998,7 +2998,8 @@ def main(argv: list[str] | None = None) -> None:
             stages += [(k, st) for k, st in resume.pending_stages(wa.holder, pools) if st.dir not in have]
         if not stages:
             sys.exit(f"[res] no detached run on {'those leases' if wa.watch else 'any lease'} of {wa.holder}")
-        print(f"[res] watching {len(stages)} detached run(s) of {wa.holder}", file=sys.stderr)
+        doing = "checking for a missing recorder" if wa.arm_recorders else "watching"
+        print(f"[res] {doing} {len(stages)} detached run(s) of {wa.holder}", file=sys.stderr)
 
         def arm(stage: Stage, run: str) -> None:
             raw = follow._probe(stage, f"cat {shlex.quote(stage.dir)}/pls_argv.json 2>/dev/null")
