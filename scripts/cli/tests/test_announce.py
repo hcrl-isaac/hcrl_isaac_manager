@@ -157,7 +157,7 @@ class TestSend(Base):
         it, message = self.send("--to", "manipulation BFM", "first")
         self.assertEqual((it["from_thread"], it["thread"]), ("cmsg_I1", None))
         an.reply(an._subparser("reply").parse_args(["q1", "the cfg field is spawn_height"]))
-        it, message = self.mail[-1]
+        it, message = self.mail[-2]  # then the ack
         self.assertEqual((it["to"], it["thread"], it["from_thread"]), ([BFM], "cmsg_B1", "cmsg_I1"))
         self.assertEqual(message, "infra -> manipulation BFM: the cfg field is spawn_height")
 
@@ -328,6 +328,13 @@ class TestInbox(Base):
         self.board = board(item("i1", [INFRA], frm=WMFB))
         an.ack(argparse.Namespace(id="i1", project=INFRA))
         self.assertEqual(self.mail[-1][0]["by"], INFRA)
+
+    def test_reply_acks_the_item(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        args = an._subparser("reply").parse_args(["i1", "--project", "infra", "done"])
+        an.reply(args)
+        kinds = [(r["kind"], r.get("from"), r.get("by")) for r, _ in self.mail]
+        self.assertEqual(kinds, [("item", INFRA, None), ("ack", None, INFRA)])
 
 
 class TestBoard(unittest.TestCase):

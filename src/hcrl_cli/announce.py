@@ -706,7 +706,7 @@ def ack(args: argparse.Namespace) -> None:
 
 
 def reply(args: argparse.Namespace) -> None:
-    """Answer an item: to its project, delivered to the thread that sent it (and that project's coordinator)."""
+    """Answer an item and ack it: the answer goes to its project, delivered to the thread that sent it."""
     board = load_board(max_age=0)
     item = board["items"].get(args.id)
     if item is None:
@@ -718,6 +718,9 @@ def reply(args: argparse.Namespace) -> None:
         args.project,
     )
     send(args)
+    pid, _ = identity(args.project)
+    if pid in item["to"] and live(item) and not acked(board, args.id, pid):
+        ack(argparse.Namespace(id=args.id, project=args.project))  # an answer means the project has acted on it
 
 
 def show(args: argparse.Namespace) -> None:
