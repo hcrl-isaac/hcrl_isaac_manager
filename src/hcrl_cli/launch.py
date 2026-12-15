@@ -7,6 +7,7 @@ import argparse
 import itertools
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -144,10 +145,26 @@ def _is_name(script: str) -> bool:
     return "/" not in script and ":" not in script and not script.endswith(".py")
 
 
+def _resources() -> Path:
+    """This checkout's resources/, or the main checkout's when `pls` runs from a manager worktree that has none."""
+    own = ROOT / "resources"
+    if own.is_dir():
+        return own
+    try:  # git is absent in some images
+        common = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except OSError:
+        return own
+    return Path(common).parent / "resources" if common else own
+
+
 def _repo_path(script: str) -> tuple[str, str] | None:
     """``(repo, path)`` for ``<repo>/<path>`` or ``<repo>:<path>`` naming a workspace repo, else None."""
     repo, sep, path = script.partition(":") if ":" in script else script.partition("/")
-    if sep and path and repo and not repo.startswith(".") and (ROOT / "resources" / repo).is_dir():
+    if sep and path and repo and not repo.startswith(".") and (_resources() / repo).is_dir():
         return repo, path
     return None
 
@@ -236,7 +253,7 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         paths = resolve(wt)[0]
         if repo not in paths and (new := getattr(worktree_env, "LEGACY_REPOS", {}).get(repo)) in paths:
             repo = new  # a renamed repo's script, from the current repo's checkout or the set's worktree of it
-        path = f"{paths.get(repo, str(ROOT / 'resources' / repo))}/{rel}"
+        path = f"{paths.get(repo, str(_resources() / repo))}/{rel}"
     else:
         path = _local_file(script)
     guard = _physics_guard()

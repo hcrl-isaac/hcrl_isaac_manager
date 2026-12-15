@@ -538,6 +538,16 @@ class RunTest(unittest.TestCase):
                 h = self._pls("--on", "any", "--holder", "me", "--wt", "feat", "--", script)
                 self.assertEqual(h.cmd[-4:], ["--wt", "feat", shipped, "--"])
 
+    def test_a_manager_worktree_without_resources_finds_repos_in_the_main_checkout(self) -> None:
+        main, wt = Path(self.tmp.name, "main"), Path(self.tmp.name, "main", "worktrees", "w")
+        (main / "resources" / "fbexplore_tasks").mkdir(parents=True)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(main)]
+        for cmd in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"], ["worktree", "add", "-q", str(wt)]):
+            subprocess.run([*git, *cmd], check=True, capture_output=True)
+        with mock.patch.object(launch, "ROOT", wt):
+            h = self._pls("--on", "lease:ab12cd", "--holder", "me", "--", "fbexplore_tasks/scripts/reward_mpc.py")
+        self.assertEqual(h.cmd[-2:], ["fbexplore_tasks:scripts/reward_mpc.py", "--"])
+
     def test_card_scripts_name_a_with_repo_file(self) -> None:
         for with_, script in (
             (["--with", "fbda=/x/fbda"], "fbda/scripts/run.py"),
