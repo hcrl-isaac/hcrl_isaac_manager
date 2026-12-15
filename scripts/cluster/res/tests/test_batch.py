@@ -48,6 +48,16 @@ class JobFileTest(unittest.TestCase):
                 batch.load_jobs(self.write(json.dumps(entries)))
 
 
+class DrainTest(unittest.TestCase):
+    def test_an_empty_drain_file_drains_every_card_and_a_list_only_those(self) -> None:
+        out = Path(tempfile.mkdtemp())
+        self.assertFalse(batch.draining(out, "L1"))
+        (out / "DRAIN").touch()
+        self.assertTrue(batch.draining(out, "L1"))
+        (out / "DRAIN").write_text("L2\nL3\n")
+        self.assertEqual([batch.draining(out, x) for x in ("L1", "L2", "L3")], [False, True, True])
+
+
 class ArgvTest(unittest.TestCase):
     def test_the_batch_options_are_not_passed_to_jobs(self) -> None:
         argv = ["--holder", "B", "--lease", "a,b", "--jobs", "j", "--out=o", "--wt", "legacy", "--cmd"]
@@ -185,6 +195,43 @@ sys.exit(1)
     def test_a_card_failing_three_jobs_in_a_row_stops_taking_jobs(self) -> None:
         self.assertEqual(self.run_jobs(["bad1", "bad2", "bad3", "j4"], ["L1"]), 1)
         self.assertFalse((self.out / "j4.status").exists(), "the broken card's worker stopped before j4")
+
+    def test_the_job_file_is_read_again_before_each_pick(self) -> None:
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text("\n".join(json.dumps({"id": i}) for i in ("j1", "j2", "j3")))
+        (self.dir / "fake_evaluate.py").write_text(  # the first job reorders the rest and drops j3
+            f"import json, pathlib\np = pathlib.Path({str(jobs)!r})\n"
+            "if 'j3' in p.read_text():\n"
+            "    p.write_text('\\n'.join(json.dumps({'id': i}) for i in ('j1', 'j4', 'j2')))\n"
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(batch.run_batch(["--holder", "B"], ["L1"], str(jobs), str(self.out), "s.py", []), 0)
+        ran = sorted(self.out.glob("*.status"), key=lambda p: p.stat().st_mtime_ns)
+        self.assertEqual([p.stem for p in ran], ["j1", "j4", "j2"])
+
+    def test_a_drain_file_stops_new_jobs_on_the_cards_it_names(self) -> None:
+        self.seed("L1")
+        jobs = self.dir / "jobs.jsonl"
+        jobs.write_text("\n".join(json.dumps({"id": i}) for i in ("j1", "j2", "j3")))
+        (self.dir / "fake_evaluate.py").write_text(
+            f"import pathlib\npathlib.Path({str(self.out / 'DRAIN')!r}).write_text('L1\\n')\n"
+        )
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = batch.run_batch(["--holder", "B"], ["L1"], str(jobs), str(self.out), "s.py", [])
+        self.assertEqual((rc, self.status("j1")), (1, "ok"))
+        self.assertFalse((self.out / "j2.status").exists(), "a drained card takes no new job")
+        self.assertIn("DRAIN", err.getvalue())
+        with ls.locked_store() as leases:
+            self.assertEqual(leases[0].batch_pid, 0, "a drained card leaves the batch")
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_jobs(["j1", "j2"], ["L1"])
+        self.assertIn("DRAIN", str(ctx.exception.code))
+        (self.out / "DRAIN").write_text("L9\n")
+        with self.assertRaises(SystemExit):
+            self.run_jobs(["j2"], ["L1"])  # any DRAIN refuses a rerun
+        (self.out / "DRAIN").unlink()
+        (self.dir / "fake_evaluate.py").write_text(FAKE)
+        self.assertEqual(self.run_jobs(["j1", "j2", "j3"], ["L1"]), 0)
 
 
 if __name__ == "__main__":

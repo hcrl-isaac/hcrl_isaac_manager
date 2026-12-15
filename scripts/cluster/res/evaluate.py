@@ -2913,9 +2913,15 @@ def parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="run the script once per job (JSON array or lines of {id, args, checkpoint, env}) across the leases"
         " lease:A,B,...: one worker per card, a job's args after the common ones. With --detach, each SLURM job"
-        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions",
+        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions."
+        " FILE is read again before each pick, so editing it reorders, adds or drops jobs not yet started",
     )
-    ev.add_argument("--out", metavar="DIR", help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok)")
+    ev.add_argument(
+        "--out",
+        metavar="DIR",
+        help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok). A DIR/DRAIN file stops new picks"
+        " while running jobs finish: empty for every card, else the lease ids to free",
+    )
     ev.add_argument(
         "--checkpoint",
         action="append",
