@@ -186,8 +186,9 @@ pls setup [--on C | --add NAME]                   # install here; build/push a c
 ```
 
 A new manager worktree links the main checkout's `resources/`, `ilab` and local config (a git hook that `pls resolve`
-installs). The shared `ilab`'s `pls` runs the main checkout's `src/hcrl_cli`; to try `pls` changes from a worktree, run
-`PYTHONPATH=<worktree>/src python -m hcrl_cli <verb> ...` from anywhere.
+installs), so a `pls resolve` or `pls setup` run there changes the main checkout's. The shared `ilab`'s `pls` runs the
+main checkout's `src/hcrl_cli`; to try `pls` changes from a worktree, run `PYTHONPATH=<worktree>/src python -m hcrl_cli
+<verb> ...` from anywhere.
 
 ### Using pls yourself
 
