@@ -435,13 +435,16 @@ def my_thread() -> str | None:
     return state.get("thread") if state.get("role") == "thread" else None
 
 
-def identity() -> tuple[str | None, str | None]:
+def identity(project: str | None = None) -> tuple[str | None, str | None]:
     """The caller's project.
 
+    Args:
+        project: A `--project` id or name, which wins over PLS_PROJECT (coordinators have no hook-learned project).
+
     Returns:
-        (project id, name) from PLS_PROJECT, else from what the hook learned for this Claude session; Nones if neither.
+        (project id, name) from `project` or PLS_PROJECT, else from what the hook learned for this session; else Nones.
     """
-    env = os.environ.get("PLS_PROJECT", "").strip()
+    env = (project or os.environ.get("PLS_PROJECT", "")).strip()
     if env:
         if PROJECT_ID.fullmatch(env):
             return env, None
@@ -606,7 +609,8 @@ def _cleanup(board: dict) -> None:
 def send(args: argparse.Namespace) -> None:
     board = load_board(max_age=0)
     if args.from_:
-        pid, my_name = resolve(args.from_, board["projects"]), args.from_
+        pid = resolve(args.from_, board["projects"])
+        my_name = name_of(pid, board["projects"])
     else:
         pid, my_name = identity()
     if not pid:
@@ -678,7 +682,7 @@ def send(args: argparse.Namespace) -> None:
 
 
 def ack(args: argparse.Namespace) -> None:
-    pid, my_name = identity()
+    pid, my_name = identity(getattr(args, "project", None))
     if not pid:
         raise AnnounceError("[announce] can't tell which project this is: set PLS_PROJECT")
     board = load_board(max_age=0)
@@ -711,7 +715,7 @@ def reply(args: argparse.Namespace) -> None:
         [item["from"]],
         item.get("from_thread"),
         item.get("_thread"),
-        None,
+        args.project,
     )
     send(args)
 
@@ -726,6 +730,19 @@ def show(args: argparse.Namespace) -> None:
         to = ", ".join(name_of(t, board["projects"]) for t in it["to"])
         done = " (acked)" if pid and acked(board, it["id"], pid) else ""
         print(f"{it['created']} to {to}{done}\n{render(it, board['projects'])}\n")
+
+
+def inbox(args: argparse.Namespace) -> None:
+    """Print the live items to the caller's project that it hasn't acked; silent when there are none."""
+    pid, _ = identity(args.project)
+    if not pid:
+        raise AnnounceError("[announce] can't tell which project this is: pass --project or set PLS_PROJECT")
+    board = load_board()
+    items = [it for it in for_project(board, pid) if not acked(board, it["id"], pid)]
+    if not items:
+        return
+    print(deliver(items, board["projects"]).replace(" (pls announce; shown once per session)", " (pls announce inbox)"))
+    print(f"\nOnce your project has acted on or passed on an item: pls-announce ack <id> --project {pid}")
 
 
 def log(args: argparse.Namespace) -> None:
@@ -861,8 +878,9 @@ def _fmt(t: dt.timedelta) -> str:
 
 
 USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--block VERBS --block-for 1h] [--expires 1d] TEXT
-       pls announce reply ID [--urgent --why WHY] TEXT   answer an item; it reaches the thread that sent it
-       pls announce ack ID            acknowledge an announcement for your project (lifts any block on it)
+       pls announce reply ID [--urgent --why WHY] [--project P] TEXT   answer an item; it reaches the thread that sent it
+       pls announce ack ID [--project P]  acknowledge an announcement for your project (lifts any block on it)
+       pls announce inbox [--project P]   items to your project it hasn't acked (a coordinator's check each turn)
        pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
        pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
@@ -894,6 +912,9 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
     sp = argparse.ArgumentParser(prog=f"pls announce {verb}")
     if verb == "ack":
         sp.add_argument("id")
+        sp.add_argument("--project")
+    elif verb == "inbox":
+        sp.add_argument("--project")
     elif verb == "list":
         sp.add_argument("--all", action="store_true")
     elif verb == "log":
@@ -905,6 +926,7 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("--urgent", action="store_true")
         sp.add_argument("--why")
         sp.add_argument("--expires", default=f"{DEFAULT_EXPIRES.days}d")
+        sp.add_argument("--project")
         sp.add_argument("text")
         sp.set_defaults(block=None, block_for=None)
     elif verb == "install-hook":
@@ -918,6 +940,7 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
 SUBCOMMANDS = {
     "reply": reply,
     "ack": ack,
+    "inbox": inbox,
     "list": show,
     "log": log,
     "projects": projects,

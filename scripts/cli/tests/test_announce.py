@@ -296,6 +296,40 @@ class TestBlocking(Base):
         self.assertEqual(subject, "ack b1 by world-model FB")
 
 
+class TestInbox(Base):
+    """A coordinator has no hook, so it checks its inbox each turn with --project and acks what it has acted on."""
+
+    def inbox(self, project: str | None = "infra") -> str:
+        with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+            an.inbox(argparse.Namespace(project=project))
+        return out.getvalue()
+
+    def test_lists_unacked_items_to_the_project_only(self) -> None:
+        self.board = board(
+            item("i1", [INFRA], frm=WMFB),
+            item("i2", [INFRA], frm=WMFB),
+            item("i3", [BFM], frm=WMFB),
+            item("i4", [INFRA], frm=WMFB, age=dt.timedelta(days=2)),
+            acks=["i2/" + INFRA],
+        )
+        text = self.inbox()
+        self.assertIn("announcement i1 from world-model FB", text)
+        self.assertNotIn("i2", text.replace(f"--project {INFRA}", ""))
+        self.assertNotIn("i3", text)
+        self.assertNotIn("i4", text)
+        self.assertIn(f"pls-announce ack <id> --project {INFRA}", text)
+
+    def test_silent_when_empty_and_refuses_without_a_project(self) -> None:
+        self.assertEqual(self.inbox(), "")
+        with self.assertRaisesRegex(an.AnnounceError, "--project"):
+            self.inbox(None)
+
+    def test_ack_by_project_flag(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        an.ack(argparse.Namespace(id="i1", project=INFRA))
+        self.assertEqual(self.mail[-1][0]["by"], INFRA)
+
+
 class TestBoard(unittest.TestCase):
     def test_build_from_mail_records(self) -> None:
         recs = [
