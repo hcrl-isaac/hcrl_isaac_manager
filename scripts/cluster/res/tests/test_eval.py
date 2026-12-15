@@ -2020,6 +2020,35 @@ class LaunchSlotTest(unittest.TestCase):
         got[0].release()
         ev.LaunchSlot("other@login", slots=1).acquire().release()  # another login has slots of its own
 
+    def test_a_detached_launch_frees_its_slot_before_the_wait_for_its_start(self) -> None:
+        """The wait for a SLURM step's first heartbeat is short checks that hold neither a slot nor a session."""
+        slot = ev.LaunchSlot("u@login", slots=1).acquire()
+        stage = ev.Stage(mock.Mock(kind="slurm", scratch="/s", job="7"))
+        checks = []
+
+        def sh(cmd: str) -> int:
+            checks.append(slot.fd is None)
+            return 255 if len(checks) == 1 else 1 if len(checks) == 2 else 0  # no session, no beat yet, then a beat
+
+        with (
+            mock.patch.object(stage, "_exec_cmd", return_value=(["true"], {})),
+            mock.patch.object(stage, "sh", side_effect=sh),
+            mock.patch.object(ev, "BEAT_POLL_S", 0.01),
+        ):
+            stage.start_detached(["--x"], slot.release)
+        self.assertEqual(checks, [True, True, True], "every check runs with the slot free")
+        ev.LaunchSlot("u@login", slots=1).acquire().release()  # the next launch takes it at once
+        with (
+            mock.patch.object(stage, "_exec_cmd", return_value=(["true"], {})),
+            mock.patch.object(stage, "sh", return_value=1) as never,
+            mock.patch.object(ev, "BEAT_POLL_S", 0.01),
+            mock.patch.object(ev, "START_S", 0.05),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            stage.start_detached([])
+        self.assertIn("did not start", str(ctx.exception.code))
+        never.assert_called_with("touch /s/res-eval/" + stage.dir.rsplit("/", 1)[1] + "/stop")
+
     def test_an_ssh_failure_names_its_cause_once(self) -> None:
         t = mock.Mock(ssh="u@login", ssh_opts=["-o", "x"])
         err = io.StringIO()
