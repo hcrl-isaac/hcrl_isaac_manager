@@ -129,6 +129,14 @@ class TestSend(Base):
         self.assertEqual(an.parse_stamp(it["expires"]) - an.parse_stamp(it["created"]), dt.timedelta(days=1))
         self.assertEqual(message, "infra -> world-model FB: bundles renamed")
 
+    def test_a_repeat_within_minutes_is_not_sent_again(self) -> None:
+        self.as_project(INFRA, "infra")
+        self.send("--to", "world-model FB", "bundles renamed")
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            an.send(an.parser().parse_args(["--to", "world-model FB", "bundles renamed"]))
+        self.assertEqual(len(self.mail), 1)
+        self.assertIn("already sent", out.getvalue())
+
     def test_urgent_needs_a_real_why(self) -> None:
         self.as_project(INFRA)
         for argv in (["--urgent"], ["--urgent", "--why", "soon"]):

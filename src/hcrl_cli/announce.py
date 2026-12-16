@@ -655,6 +655,11 @@ def send(args: argparse.Namespace) -> None:
     elif args.block_for:
         raise AnnounceError("[announce] --block-for goes with --block")
     created = now()
+    recent = stamp(created - dt.timedelta(minutes=10))
+    for it in board["items"].values():
+        if it["created"] > recent and (it["from"], it["to"], it["text"]) == (pid, to, args.text.strip()):
+            print(f"[announce] already sent as {it['id']} at {it['created']}; not sent again")
+            return
     item = {
         "kind": "item",
         "id": secrets.token_hex(3),
@@ -677,7 +682,7 @@ def send(args: argparse.Namespace) -> None:
     body = item["text"] + (f"\n\nWhy urgent: {item['why']}" if urgent else "")
     if block:
         body += f"\nBlocks pls {', '.join(block)} for {who} until {block_until} or their ack."
-    post(
+    item["_mid"] = post(
         item,
         f"{tag}{sender} -> {who}: {first}",
         body + f"\n\nid {item['id']}, expires {item['expires']}",
@@ -685,6 +690,9 @@ def send(args: argparse.Namespace) -> None:
         sender=(pid, sender),
         to=tuple((t, name_of(t, board["projects"])) for t in to),
     )
+    board["records"][item["_mid"]] = item  # so a retry here sees it before Gmail's search does
+    board["items"][item["id"]] = item
+    _write_json(CACHE / "board.json", board)
     print(f"[announce] sent {item['id']} to {who}")
     for t in (t for t in to if t != ALL and not mailbox_live(board, t)):
         print(
