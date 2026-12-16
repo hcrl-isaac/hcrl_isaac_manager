@@ -352,6 +352,23 @@ class TestInbox(Base):
         self.assertEqual(len(polls), 2)
         self.assertIn("announcement i1", out.getvalue())
 
+    def test_watch_stamps_a_heartbeat_and_caps_its_timeout(self) -> None:
+        self.board = board(item("i1", [INFRA], frm=WMFB))
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            an.watch(an._subparser("watch").parse_args(["--project", INFRA]))
+        self.assertEqual(self.mail[0][0]["kind"], "alive")
+        self.assertTrue(an.mailbox_live(self.board, INFRA))
+        with self.assertRaisesRegex(an.AnnounceError, "at most"):
+            an.watch(an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "3h"]))
+
+    def test_send_warns_when_the_receiver_has_no_live_mailbox(self) -> None:
+        self.as_project(INFRA, "infra")
+        stale = an.stamp(an.now() - dt.timedelta(hours=3))
+        self.board["projects"] = {**PROJECTS, WMFB: {"name": "world-model FB", "alive": stale}}
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            an.send(an.parser().parse_args(["--to", "world-model FB", "hi"]))
+        self.assertIn("world-model FB has no live mailbox", out.getvalue())
+
     def test_watch_times_out_with_code_3(self) -> None:
         args = an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "1m"])
         clock = iter([0.0, 30.0, 61.0])
@@ -381,8 +398,10 @@ class TestBoard(unittest.TestCase):
             {"kind": "ack", "item": "a1", "by": BFM, "created": "2026-12-11T02:00:00Z"},
             None,
         ]
+        recs.append({"kind": "alive", "id": WMFB, "created": "2026-12-11T03:00:00Z"})
         b = an.build(recs)
         self.assertEqual(b["projects"][WMFB]["name"], "world-model FB")
+        self.assertEqual(b["projects"][WMFB]["alive"], "2026-12-11T03:00:00Z")
         self.assertEqual(list(b["items"]), ["a1"])
         self.assertEqual(b["acks"], [f"a1/{BFM}"])
 

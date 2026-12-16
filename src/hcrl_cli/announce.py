@@ -45,6 +45,7 @@ REFRESH_S = 60  # a thread's hook reaches Gmail at most once a minute
 HTTP_TIMEOUT_S = 8
 DEFAULT_EXPIRES, MAX_EXPIRES = dt.timedelta(days=1), dt.timedelta(days=14)
 MAX_BLOCK = dt.timedelta(hours=1)
+MAILBOX_BEAT = dt.timedelta(minutes=110)  # a mailbox re-arms `watch` within this, under the 2 h background-task cap
 MIN_WHY = 20  # characters: a --why must name what breaks or is wasted
 ALL = "all"
 PROJECT_ID = re.compile(r"\bchan_[A-Za-z0-9]{10,}\b")
@@ -331,7 +332,11 @@ def load_board(max_age: float = REFRESH_S) -> dict:
     board["fetched"] = time.time()  # a failed fetch also waits out the interval, so an outage costs one try a minute
     _write_json(path, board)
     q = f'subject:"{SUBJECT_TAG}"'
-    ids = set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d")) | set(_list_ids(f'{q} subject:"project"', 200))
+    ids = (
+        set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d"))
+        | set(_list_ids(f'{q} subject:"project"', 200))
+        | set(_list_ids(f'{q} subject:"mailbox" newer_than:1d', 100))
+    )
     fresh = stamp(now() - dt.timedelta(minutes=10))  # Gmail search can lag this machine's own sends by minutes
     records = {mid: r for mid, r in board["records"].items() if mid in ids or (r and r.get("created", "") > fresh)}
     for n, mid in enumerate(sorted(ids - set(records), reverse=True)):  # mail never changes: each is fetched once
@@ -354,7 +359,9 @@ def build(records: Any) -> dict:
         elif r.get("kind") == "ack":
             acks.append(f"{r['item']}/{r['by']}")
         elif r.get("kind") == "project":
-            projects[r["id"]] = {"name": r["name"], "updated": r["created"]}
+            projects[r["id"]] = {**projects.get(r["id"], {}), "name": r["name"], "updated": r["created"]}
+        elif r.get("kind") == "alive":
+            projects.setdefault(r["id"], {})["alive"] = r["created"]
     return {"items": items, "acks": acks, "projects": projects}
 
 
@@ -680,6 +687,10 @@ def send(args: argparse.Namespace) -> None:
         to=tuple((t, name_of(t, board["projects"])) for t in to),
     )
     print(f"[announce] sent {item['id']} to {who}")
+    for t in (t for t in to if t != ALL and not mailbox_live(board, t)):
+        print(
+            f"[announce] {name_of(t, board['projects'])} has no live mailbox: it gets this at its coordinator's next turn"
+        )
 
 
 def ack(args: argparse.Namespace) -> None:
@@ -763,6 +774,26 @@ def inbox(args: argparse.Namespace) -> None:
         _print_inbox(items, board, pid)
 
 
+def mailbox_live(board: dict, pid: str) -> bool:
+    """Whether the project's mailbox session has armed `watch` recently (it re-arms at least every MAILBOX_BEAT)."""
+    alive = board["projects"].get(pid, {}).get("alive")
+    return bool(alive) and now() - parse_stamp(alive) < MAILBOX_BEAT + dt.timedelta(minutes=20)
+
+
+def _beat(board: dict, pid: str) -> None:
+    """Stamp the board: this project's mailbox is armed."""
+    name = name_of(pid, board["projects"])
+    rec = {"kind": "alive", "id": pid, "created": stamp(now())}
+    try:
+        rec["_mid"] = post(rec, f"mailbox {name} armed", f"{name}'s mailbox is armed.", inbox=False, sender=(pid, name))
+    except AnnounceError as e:
+        print(e, file=sys.stderr, flush=True)
+        return
+    board["records"][rec["_mid"]] = rec
+    board.setdefault("projects", {}).setdefault(pid, {})["alive"] = rec["created"]
+    _write_json(CACHE / "board.json", board)
+
+
 def watch(args: argparse.Namespace) -> None:
     """Block until the caller's project has an unacked item, then print its inbox and exit 0.
 
@@ -770,7 +801,11 @@ def watch(args: argparse.Namespace) -> None:
     --timeout so the caller re-arms it before its tool's own limit kills it.
     """
     pid = _my_project(args)
-    end = time.time() + parse_duration(args.timeout).total_seconds()
+    timeout = parse_duration(args.timeout)
+    if timeout > MAILBOX_BEAT:
+        raise AnnounceError(f"[announce] --timeout is at most {_fmt(MAILBOX_BEAT)}, so the heartbeat stays fresh")
+    end = time.time() + timeout.total_seconds()
+    _beat(load_board(max_age=0), pid)
     while True:
         try:
             board = load_board(max_age=0)
@@ -805,7 +840,8 @@ def log(args: argparse.Namespace) -> None:
 def projects(args: argparse.Namespace) -> None:
     board = load_board(max_age=0)
     for pid, p in sorted(board["projects"].items(), key=lambda kv: kv[1].get("name", "").lower()):
-        print(f"{p.get('name', '?'):<32} {pid}")
+        box = "mailbox live" if mailbox_live(board, pid) else f"mailbox down (last armed {p.get('alive', 'never')})"
+        print(f"{p.get('name', '?'):<32} {pid}  {box}")
 
 
 def install_hook(args: argparse.Namespace) -> None:
@@ -960,7 +996,7 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
     elif verb == "watch":
         sp.add_argument("--project")
         sp.add_argument("--interval", type=float, default=15.0)
-        sp.add_argument("--timeout", default="110m")
+        sp.add_argument("--timeout", default=f"{int(MAILBOX_BEAT.total_seconds() // 60)}m")
     elif verb == "list":
         sp.add_argument("--all", action="store_true")
     elif verb == "log":
