@@ -19,6 +19,11 @@ on:
         required: false
         type: string
         default: ""
+      paths:
+        description: Test paths inside each tested repo.
+        required: false
+        type: string
+        default: tests
       manager_ref:
         description: The manager ref whose install recipe builds the venv.
         required: false
@@ -87,11 +92,12 @@ jobs:
         working-directory: manager
         env:
           REPOS: ${{ inputs.test || inputs.repo }}
+          PATHS: ${{ inputs.paths }}
         run: |
           status=0
           for name in $REPOS; do
             echo "::group::pls test $name"
-            ilab/bin/pls test "$name" tests -ra || status=1
+            ilab/bin/pls test "$name" $PATHS -ra || status=1
             echo "::endgroup::"
           done
           exit $status

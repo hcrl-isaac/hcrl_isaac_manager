@@ -83,6 +83,22 @@ def _pip(*args: str) -> bool:
     return run(["uv", "pip", "install", "--python", VENV_PY, *args], echo=True, check=False).returncode == 0
 
 
+def _isaaclab_overrides() -> list[str]:
+    """``--override <file>`` with the Isaac Lab clone's ``[tool.uv] override-dependencies``; none without a clone."""
+    import tomllib
+
+    pyproject = ROOT / "resources" / "IsaacLab" / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    pins = tomllib.loads(pyproject.read_text()).get("tool", {}).get("uv", {}).get("override-dependencies", [])
+    if not pins:
+        return []
+    out = ROOT / VENV / "isaaclab_overrides.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(pins) + "\n")
+    return ["--override", str(out)]
+
+
 def _section(title: str) -> None:
     run([VENV_PY, "scripts/tools/ui.py", "section", title], check=False)
 
@@ -123,8 +139,8 @@ def install() -> bool:
     _section("Workspace packages")
     retired = run([VENV_PY, "scripts/resolve_workspace.py", "--retire-renamed"], capture=True, check=False)
     retired = set(retired.stdout.split())
-    # a package that is not checked out (hcrl_sim2real, hcrl_vlm or hcrl_retargeting without a project needing it) is passed
-    # over; hcrl_vlm precedes the task repos that depend on it
+    # a package that is not checked out (hcrl_sim2real, hcrl_vlm or hcrl_retargeting without a project needing it) is
+    # passed over; hcrl_vlm precedes the task repos that depend on it
     packages = [
         "resources/hcrl_isaaclab",
         "resources/robot_rl",
@@ -135,12 +151,15 @@ def install() -> bool:
         "resources/holosoma/src/holosoma_retargeting",
         # after holosoma: both provide holosoma_retargeting, and hcrl_retargeting replaces it
         "resources/hcrl_retargeting/holosoma_retargeting",
+        "resources/hcrl_retargeting/cafe_mpc",  # builds its C++ extension (a compiler and OpenMP)
     ]
+    # Isaac Lab's own overrides (numpy, MuJoCo, torch), so no workspace package's pins move the lock's versions
+    overrides = _isaaclab_overrides()
     for d in packages:
         if d in retired:
             print(f"[install] skipping pre-rename checkout: {d}")
         elif Path(d, "setup.py").is_file() or Path(d, "pyproject.toml").is_file():
-            ok[d] = _pip("--torch-backend", CU, "-e", d)
+            ok[d] = _pip("--torch-backend", CU, *overrides, "-e", d)
         elif Path(d).is_dir():
             print(f"[install] skipping non-package data repo: {d}")
     _section("Lock overrides")  # last, so no later install lifts a pinned package back to the lock's version

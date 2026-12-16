@@ -27,7 +27,7 @@ repos:
     description: Retargeted motion bundles for BFM training (Hugging Face dataset repo, Newton replays)
     kind: data
   hcrl_retargeting:
-    description: Kinematic retargeting (holosoma_retargeting, installed into ilab) and CAFE-MPC feasibility (own venv)
+    description: Kinematic retargeting and CAFE-MPC feasibility, robots read from the hcrl_isaaclab asset cfgs
     kind: library
   hcrl_sim2real:
     description: Sim-to-real for the Booster robots (MuJoCo deploy sim, sysid, replay)
