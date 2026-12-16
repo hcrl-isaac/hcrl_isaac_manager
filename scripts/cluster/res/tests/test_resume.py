@@ -355,6 +355,15 @@ class AfterCutTest(StateTest):
         self.assertEqual(st.dir, "/w/artifacts/res-eval/abc")
         self.assertEqual(resume.claim(st, "Kick"), "", "the re-armed watch claims it")
 
+    def test_a_relaunch_that_fails_on_its_replacement_hold_is_left_for_the_next_watch(self) -> None:
+        with mock.patch.object(resume, "_relaunch", lambda *a, **k: None):
+            new, _ = self.run_cut()
+        self.assertIsNone(new)
+        with resume._locked() as table:
+            row = table["pending"]["/w/artifacts/res-eval/abc"]
+        self.assertEqual((row["pid"], row["failed"]), (0, "105901"))
+        self.assertEqual([st.dir for _, st in resume.pending_stages("Kick", [POOL])], ["/w/artifacts/res-eval/abc"])
+
     def test_a_failed_resume_a_later_watch_finds_stopped_is_dropped(self) -> None:
         with resume._locked() as table:
             table["pending"]["/w/artifacts/res-eval/abc"] = {"holder": "Kick", "pool": "horizon", "host": "c101-001",
@@ -420,6 +429,56 @@ class AfterCutTest(StateTest):
         self.assertIsNone(new)
         self.assertEqual(self.armed, [])
         self.assertEqual(self.events()[0]["kind"], "resume_unconfirmed")
+
+
+class AdoptTest(StateTest):
+    RUN_SH = (
+        "cache=/w/artifacts/res-eval/cache/c101-001-gpu2\nexport CUDA_VISIBLE_DEVICES=GPU-a RES_EVAL_DEVICE=cuda:0\n"
+    )
+
+    def adopt(self, argv: list[str] = ARGV, job: str = "", leased: list[str] = ()) -> list:
+        files = {"pls_argv.json": json.dumps(argv), "run.sh": self.RUN_SH}
+        store = [mock.Mock(stages=list(leased), stage="")]
+        with (
+            mock.patch.object(
+                resume.ev,
+                "make_target",
+                lambda pool, host, gpu, job="", uuid="": ev.Target(
+                    "horizon", "slurm", host, gpu, "u@login", "/w", "/w/artifacts", job=job, uuid=uuid
+                ),
+            ),
+            mock.patch.object(resume.move, "read_stage", lambda st, rel: files.get(rel)),
+            mock.patch.object(resume.ls, "locked_store", lambda: mock.MagicMock(__enter__=lambda s: store)),
+            mock.patch("sys.stderr"),
+        ):
+            return resume.adopt("horizon", ["abc"], "Kick", [POOL], job)
+
+    def test_a_cut_run_dropped_from_the_table_goes_back_with_its_card_and_cut_hold(self) -> None:
+        resume.event(kind="resume_failed", label="resume:100/abc", cut_job="100", new_job="105901")
+        [(label, st)] = self.adopt()
+        self.assertEqual((label, st.dir, st.t.host, st.t.gpu, st.t.uuid, st.t.job),
+                         ("resume:100", "/w/artifacts/res-eval/abc", "c101-001", 2, "GPU-a", "100"))  # fmt: skip
+        with resume._locked() as table:
+            row = table["pending"][st.dir]
+        self.assertEqual((row["holder"], row["job"], row["pid"]), ("Kick", "100", 0), "unclaimed, for this watch")
+        self.assertEqual(resume.claim(st, "Kick"), "")
+
+    def test_another_holders_or_a_leased_or_an_unplaceable_run_is_refused(self) -> None:
+        resume.event(kind="resume_failed", label="resume:100/abc", cut_job="100")
+        for kw, why in (({"argv": ["--holder", "Other", "x"]}, "no recorded launch by Kick"),
+                        ({"leased": ["/w/artifacts/res-eval/abc"]}, "a lease still records")):  # fmt: skip
+            with self.assertRaises(SystemExit) as e:
+                self.adopt(**kw)
+            self.assertIn(why, str(e.exception))
+        resume.EVENTS.write_text("")
+        with self.assertRaises(SystemExit) as e:
+            self.adopt()
+        self.assertIn("pass --job", str(e.exception))
+        self.assertEqual(self.adopt(job="100")[0][0], "resume:100")
+        with resume._locked() as table:
+            table["resumed"]["/w/artifacts/res-eval/abc"] = "/w/new"
+        with self.assertRaises(SystemExit):
+            self.adopt(job="100")
 
 
 class RestartedTest(StateTest):

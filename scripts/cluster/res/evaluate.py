@@ -2998,12 +2998,25 @@ def main(argv: list[str] | None = None) -> None:
         wp.add_argument("--watch", nargs="*", default=[], metavar="LEASE", help="leases to watch (default: all yours)")
         wp.add_argument("--holder", required=True, help="your holder name (must match the leases)")
         wp.add_argument(
+            "--adopt",
+            nargs="+",
+            default=[],
+            metavar="STAGE",
+            help="cut runs no watch resumes any more: put them back in the resume table and watch only them",
+        )
+        wp.add_argument("--on", default="", help="--adopt: the SLURM cluster the stages are on")
+        wp.add_argument("--job", default="", help="--adopt: the hold that cut them (default: from the event log)")
+        wp.add_argument(
             "--arm-recorders",
             action="store_true",
             help="only arm a recorder for each run still waiting on the one its launch asked for, then return",
         )
         wa = wp.parse_args(argv)
         pools = res.load_pools()
+        if wa.adopt:
+            import resume
+
+            sys.exit(follow.rewatch(resume.adopt(wa.on, wa.adopt, wa.holder, pools, wa.job), holder=wa.holder))
         with ls.locked_store() as leases:
             found = follow.detached_stages(list(leases), wa.holder, [x.removeprefix("lease:") for x in wa.watch])
         stages = []
