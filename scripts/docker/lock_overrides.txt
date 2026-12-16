@@ -5,3 +5,7 @@
 pydantic==2.11.10
 # tqdm 4.70's thread_map takes min() over length hints, and huggingface_hub's snapshot_download passes a generator
 tqdm==4.67.1
+# the lock's 0.26.1 gets 401 "relogin required" on Api().viewer and Api().projects (the server refuses viewer.apiKeys)
+wandb==0.31.2
+# ray[default]'s exporter pins opentelemetry-sdk~=1.38, below what wandb 0.31.2 needs
+opentelemetry-exporter-prometheus==0.67b1
