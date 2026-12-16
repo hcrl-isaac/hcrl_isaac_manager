@@ -176,6 +176,27 @@ tag the run with `--video async` and run the async video logger on an RT-capable
 options, and the cron listener are documented in the top-level README:
 [Asynchronous Video Logging](../../README.md#asynchronous-video-logging).
 
+## Sharing the cards with work outside Ray
+
+Ray counts GPUs logically, so on its own it would start a job on a card that a process outside Ray (a local run, an
+eval) is filling. `scripts/ray/gpu_guard.py` runs on each node after `ray start` and holds the node's card with a
+placeholder actor while it is busy (at least 1024 MiB used, as `pls res` counts it) and no Ray job holds it. Jobs then
+queue or go to the other node, and the guard releases the card after three quiet polls (30 s each). It never stops a
+running job. In the cluster's `cluster.yaml`, ship the script and start it after `ray start` on every node:
+
+```yaml
+file_mounts:
+  /home/ray_guard/gpu_guard.py: <manager>/scripts/ray/gpu_guard.py
+head_start_ray_commands:
+  - ...  # ray start --head ...
+  - nohup python /home/ray_guard/gpu_guard.py > /tmp/gpu_guard.log 2>&1 &
+worker_start_ray_commands:
+  - ...  # ray start --address=...
+  - nohup python /home/ray_guard/gpu_guard.py > /tmp/gpu_guard.log 2>&1 &
+```
+
+A held card shows in `ray status` as a used GPU, and `/tmp/gpu_guard.log` in the node's container logs each change.
+
 ## Current Limitations
 
 There are a couple of limitations on the server setup. They may be fixed over time, but if you need one immediately for your research, please let Emily know on Slack.
