@@ -6,8 +6,8 @@ Gmail is stubbed: the board is an in-memory dict and mail is recorded, never sen
 import argparse
 import datetime as dt
 import email
-import io
 import email.policy
+import io
 import json
 import os
 import sys
