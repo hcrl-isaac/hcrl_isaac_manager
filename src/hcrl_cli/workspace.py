@@ -123,7 +123,7 @@ def install() -> bool:
     _section("Workspace packages")
     retired = run([VENV_PY, "scripts/resolve_workspace.py", "--retire-renamed"], capture=True, check=False)
     retired = set(retired.stdout.split())
-    # a package that is not checked out (hcrl_sim2real, hcrl_vlm or holosoma without a project needing it) is passed
+    # a package that is not checked out (hcrl_sim2real, hcrl_vlm or hcrl_retargeting without a project needing it) is passed
     # over; hcrl_vlm precedes the task repos that depend on it
     packages = [
         "resources/hcrl_isaaclab",
@@ -133,6 +133,8 @@ def install() -> bool:
         *sorted(glob.glob("resources/*_tasks")),
         *sorted(glob.glob("resources/*_robots")),
         "resources/holosoma/src/holosoma_retargeting",
+        # after holosoma: both provide holosoma_retargeting, and hcrl_retargeting replaces it
+        "resources/hcrl_retargeting/holosoma_retargeting",
     ]
     for d in packages:
         if d in retired:
@@ -188,6 +190,12 @@ def clean() -> None:
         lines = RC_FILE.read_text().splitlines(keepends=True)
         RC_FILE.write_text("".join(line for line in lines if f"source {BASH_UTILS}" not in line))
     print("[INFO] Successfully cleaned up environment.")
+
+
+def map_(args: list[str]) -> None:
+    """Print a YAML map of the workspace: selected projects, each repo's role, ref, dependents and checkout state."""
+    manifest = ["--manifest", "workspace.yaml"] if Path("workspace.yaml").is_file() else []
+    handoff([VENV_PY, "scripts/resolve_workspace.py", *manifest, "--map", *args])
 
 
 def resolve(args: list[str]) -> None:

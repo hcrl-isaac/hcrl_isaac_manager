@@ -248,6 +248,13 @@ Claude sessions use the same commands, with a few differences:
   - `--skip-changes` — leave all dirty repos untouched (they won't be updated)
   - `--checkout-pin` — end with every repo checked out at its **pinned rev** instead of restoring your branch. Dirty repos are stashed (no prompt) so the checkout can move; the stash is popped only if the repo was already on the pin, otherwise it is kept and the console prints the `git checkout <branch> && git stash pop` command to recover it
 
+### `map`
+
+- Prints the workspace as YAML: the selected projects, then every repo with its `kind` (tasks, library, assets, data,
+  deploy, archive), a one-line `description`, its ref and URL, `required_by` (`always`, `project`, or the repos whose
+  `dependencies.yaml` names it), and whether it is checked out and on which branch
+- Descriptions come from `workspace.defaults.yaml` (`repos:` for shared repos, `available_projects` for task repos)
+
 ### `new <name>`
 
 - Scaffolds a new `<name>_tasks` extension repo under `resources/`, registered under the `<name>/` namespace

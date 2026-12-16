@@ -11,6 +11,37 @@ isaaclab:
 always: [hcrl_isaaclab, robot_rl, hcrl_robots]   # always present: core extension, RL package, core tasks' robots
 refs: {}                            # per-repo ref overrides (default is main)
 
+# What each shared repo holds, for `pls map` (task repos take their project's description below). Data and asset
+# repos are fetched only when a task repo's dependencies.yaml names them.
+repos:
+  hcrl_isaaclab:
+    description: Core Isaac Lab 3 extension (shared envs, MDP terms, robot/object asset cfgs, train/play scripts)
+    kind: library
+  robot_rl:
+    description: RL package (PPO, SAC, FB-CPR and I-BFM algorithms, runners, models, replay storage)
+    kind: library
+  hcrl_robots:
+    description: Robot asset files (URDF, MJCF, USD, meshes) the asset cfgs in hcrl_isaaclab load
+    kind: assets
+  motion_datasets:
+    description: Retargeted motion bundles for BFM training (Hugging Face dataset repo, Newton replays)
+    kind: data
+  hcrl_retargeting:
+    description: Kinematic retargeting (holosoma_retargeting, installed into ilab) and CAFE-MPC feasibility (own venv)
+    kind: library
+  hcrl_sim2real:
+    description: Sim-to-real for the Booster robots (MuJoCo deploy sim, sysid, replay)
+    kind: library
+  booster-deploy:
+    description: Booster robots' deployment code, read by hcrl_sim2real's deploy sim (never installed)
+    kind: deploy
+  hcrl_vlm:
+    description: VLM and video-model inference with no Isaac Lab import
+    kind: library
+  holosoma:
+    description: Archived retargeting fork (Amazon FAR, Apache-2.0); hcrl_retargeting replaces it
+    kind: archive
+
 # Selectable project task repos (each -> <name>_tasks + its transitive robot/data deps). `default`
 # marks the ones pre-checked in the selector and used when no per-user workspace.yaml exists (those you can read).
 # A task repo outside this catalog goes in your workspace.yaml as `projects: [{name, git, ref}]`.

@@ -50,6 +50,24 @@ class OptionalDepsTest(unittest.TestCase):
         )
         self.assertIn("tasks that load it stop at load; a copy is on box", out.getvalue())
 
+    def test_the_map_says_what_each_repo_is_and_who_needs_it(self) -> None:
+        defaults = {
+            "repos": {"hcrl_isaaclab": {"description": "core", "kind": "library"}},
+            "available_projects": [{"name": "fbexplore", "description": "FB-Explore tasks"}],
+        }
+        manifest = {"always": ["hcrl_isaaclab"], "projects": ["fbexplore"], "refs": {}}
+        with (
+            mock.patch.object(rw, "_read_deps", lambda d: DEPS.get(d.name, [])),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            repos = rw.workspace_map(manifest, defaults, Path(tmp))["repos"]
+        self.assertEqual(repos["hcrl_isaaclab"]["required_by"], ["always", "fbexplore_tasks"])
+        self.assertEqual(repos["hcrl_isaaclab"]["kind"], "library")
+        self.assertEqual(repos["fbexplore_tasks"]["description"], "FB-Explore tasks")
+        self.assertEqual(repos["fbexplore_tasks"]["kind"], "tasks")
+        self.assertEqual(repos["motion_datasets"]["required_by"], ["fbexplore_tasks"])
+        self.assertFalse(repos["motion_datasets"]["checked_out"])
+
     def test_a_reachable_optional_dep_is_kept(self) -> None:
         with mock.patch.object(rw, "reachable", return_value=True):
             self.assertIn("motion_datasets", rw.drop_unreachable(self._resolve(), set()))

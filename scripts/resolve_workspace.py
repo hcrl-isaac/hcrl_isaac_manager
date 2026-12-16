@@ -215,13 +215,17 @@ def resolve(manifest: dict) -> dict[str, dict]:
 
     # seed roots: the always-present repos + each selected project's task repo (an own project from its own URL)
     own = manifest.get("own_projects", {}) or {}
-    queue = [{"name": n, "git": None, "ref": "main"} for n in manifest.get("always", ["hcrl_isaaclab", "robot_rl"])]
+    queue = [
+        {"name": n, "git": None, "ref": "main", "_via": "always"}
+        for n in manifest.get("always", ["hcrl_isaaclab", "robot_rl"])
+    ]
     queue += [
-        {"name": f"{p}_tasks", "git": None, "ref": "main", **own.get(p, {})} for p in manifest.get("projects", [])
+        {"name": f"{p}_tasks", "git": None, "ref": "main", "_via": "project", **own.get(p, {})}
+        for p in manifest.get("projects", [])
     ]
     while queue:
         dep = queue.pop(0)
-        name = dep["name"]
+        name, via = dep["name"], dep.get("_via", "")
         url = _git_url(name, org, dep.get("git"))
         ref = refs.get(name, dep.get("ref", "main"))
         if name in resolved:
@@ -230,10 +234,17 @@ def resolve(manifest: dict) -> dict[str, dict]:
                     f"[resolve] dependency conflict: {name!r} requested at both "
                     f"{resolved[name]['ref']!r} and {ref!r}. Pin one ref in workspace.yaml."
                 )
+            resolved[name]["required_by"].append(via)
             continue
-        resolved[name] = {"git": url, "ref": ref, "optional": bool(dep.get("optional")), "note": dep.get("note", "")}
+        resolved[name] = {
+            "git": url,
+            "ref": ref,
+            "optional": bool(dep.get("optional")),
+            "note": dep.get("note", ""),
+            "required_by": [via],
+        }
         # recurse into this repo's declared deps (if it is already checked out)
-        queue.extend(_read_deps(RESOURCES / name))
+        queue.extend({**d, "_via": name} for d in _read_deps(RESOURCES / name))
     return resolved
 
 
@@ -380,6 +391,46 @@ def to_gitman(resolved: dict[str, dict], manifest: dict) -> dict:
     return {"location": "resources", "sources": sources, "default_group": "", "groups": []}
 
 
+def workspace_map(manifest: dict, defaults: dict, resources: Path = RESOURCES) -> dict:
+    """A machine-readable map of this workspace: selected projects, and every repo with its role and dependents.
+
+    Args:
+        manifest: The merged workspace manifest (``load_manifest``).
+        defaults: The parsed ``workspace.defaults.yaml``, whose ``repos`` and ``available_projects`` describe repos.
+        resources: Where the repos are checked out.
+
+    Returns:
+        ``{"projects": [...], "repos": {name: {...}}}``, ready to dump as YAML.
+    """
+    described = defaults.get("repos", {}) or {}
+    projects = {p["name"]: p for p in defaults.get("available_projects", [])}
+    repos = {}
+    for name, info in sorted(resolve(manifest).items()):
+        entry = dict(described.get(name, {}))
+        if name.endswith("_tasks") and name[: -len("_tasks")] in projects:
+            entry.setdefault("description", projects[name[: -len("_tasks")]]["description"])
+            entry.setdefault("kind", "tasks")
+        repo = resources / name
+        repos[name] = {
+            "description": entry.get("description", ""),
+            **{k: v for k, v in entry.items() if k != "description"},
+            "ref": info["ref"],
+            "git": info["git"],
+            "required_by": info["required_by"],
+            "optional": info["optional"],
+            "checked_out": repo.is_dir(),
+            "branch_checked_out": _current_branch(repo),
+        }
+    return {"projects": manifest.get("projects", []), "repos": repos}
+
+
+def _current_branch(repo: Path) -> str:
+    if not (repo / ".git").exists():
+        return ""
+    res = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo, capture_output=True, text=True)
+    return res.stdout.strip()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -418,7 +469,19 @@ def main() -> None:
     ap.add_argument(
         "--isaaclab-mode", action="store_true", help="Print the merged IsaacLab mode and exit. Used by `pls install`."
     )
+    ap.add_argument(
+        "--map",
+        action="store_true",
+        help="Print a YAML map of the workspace (projects, every repo's role, ref and dependents) and exit.",
+    )
     args = ap.parse_args()
+    if args.map:
+        defaults = yaml.safe_load((MANAGER_DIR / "workspace.defaults.yaml").read_text()) or {}
+        print(
+            yaml.safe_dump(workspace_map(load_manifest(Path(args.manifest)), defaults), sort_keys=False, width=200),
+            end="",
+        )
+        return
     if args.isaaclab_mode:
         print(load_manifest(Path(args.manifest))["isaaclab"]["mode"])
         return
