@@ -598,6 +598,18 @@ class WorkspaceTest(unittest.TestCase):
         os.chdir(self.tmp)
         self.addCleanup(os.chdir, cwd)
 
+    def test_workspace_packages_install_under_isaaclabs_own_overrides(self) -> None:
+        with mock.patch.object(workspace, "ROOT", self.tmp), mock.patch.object(workspace, "VENV", "ilab"):
+            self.assertEqual(workspace._isaaclab_overrides(), [], "no Isaac Lab clone: nothing to override")
+            Path("resources/IsaacLab").mkdir(parents=True)
+            Path("ilab").mkdir()
+            Path("resources/IsaacLab/pyproject.toml").write_text(
+                '[tool.uv]\noverride-dependencies = ["numpy>=2", "mujoco~=3.12.0"]\n'
+            )
+            flag, path = workspace._isaaclab_overrides()
+        self.assertEqual(flag, "--override")
+        self.assertEqual(Path(path).read_text().split(), ["numpy>=2", "mujoco~=3.12.0"])
+
     def test_isaaclab_mode_reads_the_first_mode_line(self) -> None:
         Path("workspace.yaml").write_text("isaaclab:\n  # mode: none\n  mode: source  # editable\n  mode: pip\n")
         self.assertEqual(workspace._isaaclab_mode(), "source")
