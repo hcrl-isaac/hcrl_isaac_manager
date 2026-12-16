@@ -87,6 +87,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   worktrees under `resources/<repo>/worktrees/`, and pass absolute paths to `git worktree add`. A repo's
   worktrees share one read-only copy of each large policy, dataset and mesh (a git hook that `pls resolve`
   installs): to change such a file, delete it and write a new one.
+  A new worktree of the manager itself links the main checkout's `resources/`, `ilab` and gitignored config
+  (another `pls resolve` hook), so `pls` and the tests run in it; `pls resolve` there acts on the main checkout's.
 
 ## Isaac Lab traps
 

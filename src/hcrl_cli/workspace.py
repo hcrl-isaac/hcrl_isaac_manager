@@ -174,7 +174,9 @@ def clean() -> None:
         print("[clean] aborted.")
         return
     venv_dir = ROOT / VENV
-    if venv_dir.is_dir():
+    if venv_dir.is_symlink():  # a worktree's link to the main checkout's venv
+        venv_dir.unlink()
+    elif venv_dir.is_dir():
         print(f"[INFO] Removing virtual environment at {venv_dir}.")
         shutil.rmtree(venv_dir)
     for f in ("workspace.yaml", "gitman.yaml", "gitman.yml"):
@@ -193,6 +195,7 @@ def resolve(args: list[str]) -> None:
     run([VENV_PY, "scripts/configure_workspace.py"], echo=True)  # ensure a workspace.yaml exists (no prompt)
     run([VENV_PY, "scripts/resolve_workspace.py", "--manifest", "workspace.yaml", "--update", *args], echo=True)
     run([VENV_PY, "scripts/share_worktree_files.py", "--install"], check=False)  # worktrees share large files
+    run([VENV_PY, "scripts/link_worktree_local.py", "--install"], check=False)  # manager worktrees can run pls
     # materialize LFS in every fetched repo (repos cloned before git-lfs was active hold pointers)
     if not shutil.which("git-lfs"):
         print("[resolve][WARN] git-lfs missing -- LFS files stay as pointers; run 'pls deps' to install it.")
