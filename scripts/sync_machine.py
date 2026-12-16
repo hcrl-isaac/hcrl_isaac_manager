@@ -520,8 +520,8 @@ def ensure_deps(peer: Machine, *, dry: bool) -> None:
         export PATH=$HOME/.local/bin:$PATH VIRTUAL_ENV="" UV_PROJECT_ENVIRONMENT=ilab
         cd {m}
         if [ ! -x ilab/bin/python ]; then
-            echo "[deps] no ilab venv on peer -> full 'pls setup' via bootstrap.sh (this is the slow path)"
-            OMNI_KIT_ACCEPT_EULA=YES ./bootstrap.sh setup < /dev/null
+            echo "[deps] no ilab venv on peer -> full 'pls setup' via install.sh (this is the slow path)"
+            OMNI_KIT_ACCEPT_EULA=YES ./install.sh setup < /dev/null
             exit 0
         fi
         echo "[deps] manager deps (uv sync)"; uv sync -q
