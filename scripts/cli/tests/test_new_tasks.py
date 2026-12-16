@@ -46,6 +46,16 @@ class NewTasksTest(unittest.TestCase):
             with self.subTest(repo=conftest.parents[1].name):
                 self.assertEqual(scaffolded, conftest.read_text(), "update CONFTEST in new_tasks.py to match")
 
+    def test_its_ci_runs_the_cpu_tests_and_its_docs_say_so(self) -> None:
+        ci = (self.dest / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("workspace-tests.yml@main", ci)
+        self.assertIn("repo: demo_tasks", ci)
+        self.assertIn("read_token: ${{ secrets.WORKSPACE_READ_TOKEN }}", ci)
+        self.assertNotIn("lint only", (self.dest / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text())
+
+    def test_exported_policies_go_through_lfs(self) -> None:
+        self.assertIn("*.pt filter=lfs diff=lfs merge=lfs -text", (self.dest / ".gitattributes").read_text())
+
     def test_an_existing_dest_is_refused(self) -> None:
         out = subprocess.run([sys.executable, str(SCRIPT), "demo", "--dest", str(self.dest)], capture_output=True)
         self.assertNotEqual(out.returncode, 0)

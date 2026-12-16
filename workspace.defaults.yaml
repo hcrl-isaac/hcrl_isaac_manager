@@ -27,3 +27,6 @@ available_projects:
   - name: rlzero
     description: RLZero video imitation (zero-shot BFM behaviors from language or video; pulls hcrl_vlm)
     default: false
+  - name: dexbfm
+    description: Dexterous and object-interaction BFMs (T2 FB-CPR and Interaction BFM; dexexplore works on a branch)
+    default: false

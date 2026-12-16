@@ -116,6 +116,11 @@ def _files(name: str, org: str) -> dict[str, str]:
             "    ref: main\n"
             f"  # - name: {name}_robots   # uncomment if this project has its own robot assets\n"
             "  #   ref: main\n"
+            "  # uncomment if tasks load motion data; optional: setup skips it for a user who can't read it\n"
+            "  # - name: motion_datasets\n"
+            "  #   git: https://huggingface.co/datasets/esturman/motion_datasets\n"
+            "  #   ref: main\n"
+            "  #   optional: true\n"
         ),
         f"{pkg}/__init__.py": (
             f'"""The {pkg} extension: {name}-project tasks, namespaced under ``{name}/``."""\n\n'
@@ -175,11 +180,13 @@ def _files(name: str, org: str) -> dict[str, str]:
         ".github/PULL_REQUEST_TEMPLATE.md": (
             "## Summary\n\n"
             "<!-- What changed and why. -->\n\n"
+            "## Related PRs\n\n"
+            "<!-- Cross-repo refs to related PRs, one per line (e.g. `hcrl-isaac/hcrl_isaaclab#8`). Delete this section "
+            "if none. -->\n\n"
             "## Checklist\n\n"
             f"- [ ] Changes fit within this repo's scope -- {name} tasks under the `{name}/` namespace. "
             "Shared infra/robots belong upstream (`hcrl_isaaclab` / `hcrl_robots`).\n"
-            f"- [ ] Ran the smoke tests locally: `pls test {pkg}` (registration, cfg build, config legibility). "
-            "CI runs lint only.\n"
+            f"- [ ] CPU tests pass: `pls test {pkg}` (registration, cfg build, config legibility; CI runs it).\n"
             "- [ ] Ran the GPU test suite locally (`pytest -m gpu`).\n"
             "- [ ] Added tests for any new functionality not already covered by the registration/build "
             "smoke (usually unnecessary -- the smoke tests cover every registered task automatically).\n"
@@ -224,12 +231,18 @@ def _files(name: str, org: str) -> dict[str, str]:
         ),
         "CLAUDE.md": (
             f"# CLAUDE.md: {pkg}\n\n"
-            f"Tasks for the `{name}` project, registered under the `{name}/` namespace. This repo lives in an\n"
-            "hcrl_isaac_manager workspace (`resources/` of the manager); the manager's CLAUDE.md holds the workspace\n"
-            "conventions (task ids, reward design, code style, running code with `pls`), which apply here.\n\n"
-            "- Build check: `pls test "
-            f'{pkg}` (the CPU smoke, `pytest -m "not gpu"`); the GPU tier is `pytest -m gpu`.\n'
-            "- Push gate: `pre-commit run --all-files` (ruff + codespell), as CI runs it.\n"
+            f"Tasks for the `{name}` project, registered under the `{name}/` namespace. This repo is one of the sibling\n"
+            "repos the manager composes under `resources/`; the workspace-wide guide (install, running, compute,\n"
+            "conventions, skills) is the manager's `CLAUDE.md` (`../../CLAUDE.md` from this repo). Read that first.\n\n"
+            "## What's here\n\n"
+            f"- `{pkg}/<domain>/`: task domains; each registers its ids from its `__init__.py`.\n\n"
+            "## Rules specific to this repo\n\n"
+            "- (none yet)\n\n"
+            "## Checks\n\n"
+            "```bash\n"
+            f"pls test {pkg}            # CPU smoke: every id registers and its cfgs build (CI runs it too)\n"
+            'VIRTUAL_ENV="" uvx pre-commit run --all-files   # push gate, as CI runs it\n'
+            "```\n"
         ),
         "tests/test_smoke.py": (
             f'"""Smoke tests for {pkg} (CPU: register, build, config legibility; GPU: create + reset)."""\n\n'
@@ -258,9 +271,22 @@ def _files(name: str, org: str) -> dict[str, str]:
             "      - uses: actions/setup-python@v5\n"
             '        with:\n          python-version: "3.11"\n'
             "      - run: python -m pip install pre-commit\n"
-            "      - run: pre-commit run --all-files --show-diff-on-failure\n"
+            "      - run: pre-commit run --all-files --show-diff-on-failure\n\n"
+            "  cpu-tests:\n"
+            "    # CPU tests on a kit-less Isaac Lab 3 venv built as `pls setup` builds it (the manager's reusable workflow)\n"
+            "    uses: hcrl-isaac/hcrl_isaac_manager/.github/workflows/workspace-tests.yml@main\n"
+            "    with:\n"
+            f"      repo: {pkg}\n"
+            "      siblings: hcrl_isaaclab robot_rl hcrl_robots\n"
+            "      manager_ref: main\n"
+            "    secrets:\n"
+            "      read_token: ${{ secrets.WORKSPACE_READ_TOKEN }}\n"
         ),
-        ".gitignore": "__pycache__/\n*.pyc\n*.egg-info/\nlogs/\noutputs/\n.artifacts/\n",
+        ".gitignore": "__pycache__/\n*.pyc\n*.egg-info/\nlogs/\noutputs/\n.artifacts/\nwandb/\n\n# Claude working docs (local)\n.claude/\n",
+        ".gitattributes": "".join(
+            f"*.{ext} filter=lfs diff=lfs merge=lfs -text\n"
+            for ext in ("pt", "jit", "onnx", "usd", "usda", "obj", "dae", "stl", "STL", "hdf5", "npz", "mp4", "gif")
+        ),
     }
 
 
@@ -283,6 +309,7 @@ def main() -> None:
     # its own repo from the start, so git inside it never reaches the enclosing manager checkout
     subprocess.run(["git", "init", "-q", "-b", "main", str(dest)], check=True)
     print(f"[new] scaffolded {dest} ({name}/ namespace) as a new git repo on main.")
+    print("[new] CI's cpu-tests job reads the private workspace repos: give the repo a WORKSPACE_READ_TOKEN secret.")
     print(
         f"[new] next: commit and push it, and register it. A repo in {args.org}: add '{name}' to\n"
         "      workspace.defaults.yaml available_projects, then pick it in `pls setup`. A repo elsewhere: add it to\n"
