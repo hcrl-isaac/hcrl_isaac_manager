@@ -50,8 +50,13 @@ pls res claim box1:0 --share --min-free-gb 10 --holder "<holder>"      # a small
   leased. Only the holder's own processes started after the claim keep a shared lease alive (a neighbor under the
   same login does not), so it lapses like any idle lease once its run ends.
 - `release` refuses a lease a live `pls run --jobs` batch is working through, since its next jobs need it (`--force`
-  overrides), and a second batch on that lease is refused. A claim on a card that is already yours refuses and
-  names the lease only as `--on lease:<id>`, so it can never be read as a new claim: claims are not shared.
+  overrides), and a second batch on that lease is refused. Such a lease never lapses as idle while the batch runs
+  (its worker may be waiting for a launch slot); a worker that stops takes its card off the batch. A claim on a card
+  that is already yours refuses and names the lease only as `--on lease:<id>`, so it can never be read as a new
+  claim: claims are not shared.
+- A `--jobs` batch reads its job file again before each pick, so editing the file reorders, adds or drops jobs not
+  yet started (write the new list to another file and `mv` it over the old one, so no pick reads half a save). `touch <out>/DRAIN` stops new picks while running jobs finish (one lease id per line drains only those
+  cards), so a higher-priority run can take cards as jobs end; a rerun refuses until DRAIN is removed.
 
 - A claim probes first and succeeds only on cards it sees as free that nobody holds; all named cards or none.
   `--any` fills partly used hosts first and skips Ray unless `--pool ray` is given (Ray schedules onto its cards).

@@ -18,12 +18,33 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import subprocess
 import sys
 
 from renamed_projects import RENAMED_PROJECTS
 
 MANAGER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-RESOURCES_DIR = os.path.join(MANAGER_DIR, "resources")
+
+
+def _resources_dir() -> str:
+    """This checkout's resources/, or the main checkout's when run from a manager worktree that has none."""
+    own = os.path.join(MANAGER_DIR, "resources")
+    if os.path.isdir(own):
+        return own
+    try:  # git is absent in some images
+        res = subprocess.run(
+            ["git", "-C", MANAGER_DIR, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return own
+    common = res.stdout.strip()
+    ok = res.returncode == 0 and os.path.isabs(common) and os.path.isdir(common)
+    return os.path.join(os.path.dirname(common), "resources") if ok else own
+
+
+RESOURCES_DIR = _resources_dir()
 # repos that join a set only through a worktree of their own: without one, a run imports the target's own install
 WT_ONLY_REPOS = ("holosoma",)
 # repo -> its importable package root inside the repo, where that is not the repo root (holosoma's is the

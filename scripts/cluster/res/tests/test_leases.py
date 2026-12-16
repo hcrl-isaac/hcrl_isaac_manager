@@ -75,6 +75,19 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(ls.reconcile([lease], [report(c)], now=T0 + 601 * MIN), [])  # its run ended: idle starts
         self.assertEqual(len(ls.reconcile([lease], [report(c)], now=T0 + 640 * MIN)), 1)
 
+    def test_a_live_batch_keeps_a_lease_waiting_for_a_launch_slot(self) -> None:
+        c = card()
+        batch = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--jobs", "j.json"])
+        self.addCleanup(batch.wait)
+        self.addCleanup(batch.kill)
+        lease = lease_on(c, batch_pid=batch.pid)
+        for minute in (0, 40, 600):
+            self.assertEqual(ls.reconcile([lease], [report(c)], now=T0 + minute * MIN), [])
+        batch.kill()
+        batch.wait()
+        self.assertEqual(ls.reconcile([lease], [report(c)], now=T0 + 601 * MIN), [])  # the batch ended: idle starts
+        self.assertEqual(len(ls.reconcile([lease], [report(c)], now=T0 + 640 * MIN)), 1)
+
     def test_live_runs_reads_detached_card_leases_on_ssh_boxes(self) -> None:
         live, done, slurm = (lease_on(card(index=i), stage=f"/s/{i}", stages=[f"/s/{i}"]) for i in (1, 2, 3))
         slurm.job = "77"

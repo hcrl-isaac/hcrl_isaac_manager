@@ -1174,6 +1174,7 @@ def container_path(t: Target, path: str) -> str:
 HEARTBEAT_S = 2  # a SLURM runner touches <stage>/heartbeat this often while its script runs
 DRAIN_S = 60  # how long a SLURM runner waits for the card's processes to go after its script ends
 START_S = 1200  # how long a detached SLURM run may take to reach its runner (a first .sif copy to the node, boot)
+BEAT_LOST = 3  # ssh failures in a row (POLL_S apart) that end a detached SLURM launch's wait for its first heartbeat
 STOP_WAIT_S = 90  # how long a stop waits for the runner's status: its TERM/KILL (~10 s) plus the drain
 
 
@@ -1669,18 +1670,21 @@ class Stage:
             )
         return self.proc
 
-    def start_detached(self, argv: list[str]) -> None:
+    def start_detached(self, argv: list[str], submitted: Callable[[], None] | None = None) -> None:
         """Start the runner in its own session, detached from this process (pid in ``<stage>/pid``).
 
         Args:
             argv: The script's arguments.
+            submitted: SLURM: called once the step is submitted, before the wait for its first heartbeat, which
+                polls in short SSH sessions so the wait holds none (a launch slot can be released here).
         """
         q = shlex.quote
         if self.t.kind == "slurm":
             cmd, env = self._exec_cmd(argv, "--detach", "--log", f"{self.dir}/wrapper.log")
             started = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL).returncode == 0
-            beat = f"for _ in $(seq {START_S}); do [ -e {q(self.dir)}/heartbeat ] && exit 0; sleep 1; done; exit 1"
-            if not started or self.sh(beat) != 0:
+            if started and submitted is not None:
+                submitted()
+            if not started or not self._first_beat():
                 self.sh(f"touch {q(self.dir)}/stop")  # a step that starts after all ends at once
                 sys.exit(
                     f"[res] the run did not start on job {self.t.job} within {START_S} s; see {self.dir}/wrapper.log"
@@ -1700,6 +1704,18 @@ class Stage:
         cmd = f"cd {q(self.dir)} && {{ setsid nohup bash run.sh {args} < /dev/null > /dev/null 2>&1 & echo $! > pid; }}"
         if self._ssh(cmd).returncode != 0:
             sys.exit(f"[res] could not start the run on {self.t.host}")
+
+    def _first_beat(self) -> bool:
+        """Wait up to START_S for the SLURM runner's first heartbeat, one short SSH session per check."""
+        check, deadline, lost = f"[ -e {shlex.quote(self.dir)}/heartbeat ]", time.monotonic() + START_S, 0
+        while True:
+            rc = self.sh(check)
+            if rc == 0:
+                return True
+            lost = lost + 1 if rc == 255 else 0  # a busy login refuses a session now and then; a lost one, every time
+            if lost >= BEAT_LOST or time.monotonic() >= deadline:
+                return False
+            time.sleep(POLL_S)
 
     def _exec_cmd(self, argv: list[str], *opts: str) -> tuple[list[str], dict[str, str]]:
         """`develop exec` of this stage's run.sh in the staged tree, on the target's job."""
@@ -2715,10 +2731,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         stage.write(runner, "run.sh", mode=0o700)
         staging.stop()
         if args.detach:
-            stage.start_detached(fill_checkpoints(run_args, paths))
+            # submitted: neither the wait for its start nor its watch keeps the next launch waiting
+            stage.start_detached(fill_checkpoints(run_args, paths), slot.release if slot is not None else None)
             detached = True
-            if slot is not None:  # submitted: its watch must not keep the next launch waiting
-                slot.release()
             held = taken.id if taken is not None else args.lease or ""
             note = launch_note(args.note, local_file, run_args)
             for lease_id in (held, *(x.id for x in extra)):  # every card's lease names the run's stage
@@ -2731,9 +2746,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 print(f"[res] NO RECORDER yet: --no-watch arms none; `pls run --watch --holder {args.holder}` arms"
                       " it once the run trains", file=sys.stderr)  # fmt: skip
         elif args.poll and t.kind == "slurm":  # started detached, then followed with no session held between polls
-            stage.start_detached(fill_checkpoints(run_args, paths))
+            stage.start_detached(fill_checkpoints(run_args, paths), slot.release)
             polled = True
-            slot.release()
             print(f"[res] running {os.path.basename(script)} on {t.where} (stage {stage.dir}), its log read every"
                   f" {POLL_S:.0f} s", file=sys.stderr)  # fmt: skip
             held = taken.id if taken is not None else args.lease or ""
@@ -2913,9 +2927,15 @@ def parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="run the script once per job (JSON array or lines of {id, args, checkpoint, env}) across the leases"
         " lease:A,B,...: one worker per card, a job's args after the common ones. With --detach, each SLURM job"
-        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions",
+        " starts detached and the batch polls its log, so running jobs hold none of the login's few SSH sessions."
+        " FILE is read again before each pick, so editing it reorders, adds or drops jobs not yet started",
     )
-    ev.add_argument("--out", metavar="DIR", help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok)")
+    ev.add_argument(
+        "--out",
+        metavar="DIR",
+        help="with --jobs: each job's <id>.log and <id>.status (rerun skips ok). A DIR/DRAIN file stops new picks"
+        " while running jobs finish: empty for every card, else the lease ids to free",
+    )
     ev.add_argument(
         "--checkpoint",
         action="append",

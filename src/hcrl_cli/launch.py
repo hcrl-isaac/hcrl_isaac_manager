@@ -4,9 +4,11 @@ batch job, or on Ray."""
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -144,10 +146,32 @@ def _is_name(script: str) -> bool:
     return "/" not in script and ":" not in script and not script.endswith(".py")
 
 
+def _resources() -> Path:
+    """This checkout's resources/, or the main checkout's when `pls` runs from a manager worktree that has none."""
+    return _resources_of(ROOT)
+
+
+@functools.cache
+def _resources_of(root: Path) -> Path:
+    own = root / "resources"
+    if own.is_dir():
+        return own
+    try:  # git is absent in some images
+        res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return own
+    common = Path(res.stdout.strip())
+    return common.parent / "resources" if res.returncode == 0 and common.is_absolute() and common.is_dir() else own
+
+
 def _repo_path(script: str) -> tuple[str, str] | None:
     """``(repo, path)`` for ``<repo>/<path>`` or ``<repo>:<path>`` naming a workspace repo, else None."""
     repo, sep, path = script.partition(":") if ":" in script else script.partition("/")
-    if sep and path and repo and not repo.startswith(".") and (ROOT / "resources" / repo).is_dir():
+    if sep and path and repo and not repo.startswith(".") and (_resources() / repo).is_dir():
         return repo, path
     return None
 
@@ -180,7 +204,7 @@ def _data_repos(wt: str) -> list[str]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "cluster" / "res"))
     import evaluate
 
-    return sorted(evaluate.local_data(str(ROOT), wt))
+    return sorted(evaluate.local_data(str(_resources().parent), wt))
 
 
 def _resources_view(wt: str, resources: str, paths: dict[str, str]) -> str:
@@ -236,7 +260,7 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         paths = resolve(wt)[0]
         if repo not in paths and (new := getattr(worktree_env, "LEGACY_REPOS", {}).get(repo)) in paths:
             repo = new  # a renamed repo's script, from the current repo's checkout or the set's worktree of it
-        path = f"{paths.get(repo, str(ROOT / 'resources' / repo))}/{rel}"
+        path = f"{paths.get(repo, str(_resources() / repo))}/{rel}"
     else:
         path = _local_file(script)
     guard = _physics_guard()

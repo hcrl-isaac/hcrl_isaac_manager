@@ -491,7 +491,8 @@ def reconcile(
         now: Current Unix time (tests inject it).
         grace_min: Window for a lease whose activity was never seen.
         idle_min: Window for a lease that was active.
-        alive: Ids of card leases whose detached run still runs on its box; they stay active whatever the card shows.
+        alive: Ids of card leases whose detached run still runs on its box; they stay active whatever the card shows
+            (as does a lease a live `pls run --jobs` batch works through).
 
     Returns:
         The released leases with the reason for each.
@@ -533,7 +534,7 @@ def reconcile(
         lease.missing_since = 0.0
         lease.report = seen_in[lease.key]  # a label from before reports were split by partition follows its card
         active = _activity(lease, card)
-        if lease.id in alive:  # a CPU-bound run leaves its card idle
+        if lease.id in alive or batch_live(lease):  # a CPU-bound run, or a batch waiting to launch, idles its card
             active = True
         if active is None:
             continue

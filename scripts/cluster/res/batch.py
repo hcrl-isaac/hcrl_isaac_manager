@@ -4,6 +4,9 @@ Each job is a normal card run on one of the leases (code shipped, checkpoints fe
 batch behaves exactly like the runs it replaces. Results land in DIR as ``<id>.log`` and ``<id>.status``; a rerun
 with the same DIR skips the jobs whose status is ``ok``. With ``--detach``, each SLURM job starts detached and is
 followed by polling its log, so running jobs hold none of the login's few SSH sessions.
+
+The job file is read again before every pick, so editing it reorders, adds or drops the jobs not yet started. A
+``DRAIN`` file in DIR stops new picks while running jobs finish: empty for every card, else one lease id per line.
 """
 
 from __future__ import annotations
@@ -11,7 +14,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import queue
 import re
 import signal
 import subprocess
@@ -39,16 +41,23 @@ class Job:
     env: dict[str, str] = field(default_factory=dict)
 
 
-def load_jobs(path: str) -> list[Job]:
+class JobFileError(ValueError):
+    """The job file could not be read or holds a malformed entry."""
+
+
+def parse_jobs(path: str) -> list[Job]:
     """Jobs from a JSON array or JSON lines of ``{"id", "args", "checkpoint", "env"}``.
 
     Args:
         path: The job file.
 
     Returns:
-        The jobs, in file order; exits on a malformed entry or a repeated id.
+        The jobs, in file order; raises JobFileError on an unreadable file, a malformed entry or a repeated id.
     """
-    text = Path(path).read_text()
+    try:
+        text = Path(path).read_text()
+    except OSError as exc:
+        raise JobFileError(f"--jobs {path}: {exc}") from exc
     try:
         raw = json.loads(text)
         raw = raw if isinstance(raw, list) else [raw]
@@ -56,25 +65,33 @@ def load_jobs(path: str) -> list[Job]:
         try:
             raw = [json.loads(line) for line in text.splitlines() if line.strip()]
         except json.JSONDecodeError as exc:
-            sys.exit(f"[res] --jobs {path}: neither a JSON array nor JSON lines ({exc})")
+            raise JobFileError(f"--jobs {path}: neither a JSON array nor JSON lines ({exc})") from exc
     jobs, seen = [], set()
     for i, entry in enumerate(raw):
         where = f"--jobs {path} entry {i}"
         if not isinstance(entry, dict) or set(entry) - {"id", "args", "checkpoint", "env"}:
-            sys.exit(f"[res] {where}: a job is {{id, args, checkpoint, env}}; got {str(entry)[:120]}")
+            raise JobFileError(f"{where}: a job is {{id, args, checkpoint, env}}; got {str(entry)[:120]}")
         job = Job(str(entry.get("id", "")), entry.get("args", []), entry.get("checkpoint", {}), entry.get("env", {}))
         if not re.fullmatch(r"[\w.+-]{1,120}", job.id):
-            sys.exit(f"[res] {where}: id {job.id!r} must be 1-120 of letters, digits, . _ + - (it names files)")
+            raise JobFileError(f"{where}: id {job.id!r} must be 1-120 of letters, digits, . _ + - (it names files)")
         if job.id in seen:
-            sys.exit(f"[res] {where}: id {job.id} repeats")
+            raise JobFileError(f"{where}: id {job.id} repeats")
         if not (isinstance(job.args, list) and all(isinstance(a, str | int | float) for a in job.args)):
-            sys.exit(f"[res] {where}: args is a list of strings")
+            raise JobFileError(f"{where}: args is a list of strings")
         if not all(isinstance(d, dict) for d in (job.checkpoint, job.env)):
-            sys.exit(f"[res] {where}: checkpoint and env map names to strings")
+            raise JobFileError(f"{where}: checkpoint and env map names to strings")
         job.args = [str(a) for a in job.args]
         seen.add(job.id)
         jobs.append(job)
     return jobs
+
+
+def load_jobs(path: str) -> list[Job]:
+    """``parse_jobs``, exiting with its reason on a bad file."""
+    try:
+        return parse_jobs(path)
+    except JobFileError as exc:
+        sys.exit(f"[res] {exc}")
 
 
 def shared_options(argv: list[str]) -> list[str]:
@@ -103,6 +120,15 @@ def status(out: Path, job: Job) -> str:
         return (out / f"{job.id}.status").read_text().strip()
     except OSError:
         return ""
+
+
+def draining(out: Path, lease: str) -> bool:
+    """True when ``out``'s DRAIN file stops new jobs on ``lease``: an empty file drains every card."""
+    try:
+        names = (out / "DRAIN").read_text().split()
+    except OSError:
+        return False
+    return not names or lease in names
 
 
 def _mark_leases(leases: list[str], pid: int) -> None:
@@ -150,28 +176,58 @@ def run_batch(
     if len(set(leases)) != len(leases):
         sys.exit("[res] --jobs: a lease is named twice; one worker per card")
     jobs = load_jobs(jobs_file)
-    _mark_leases(leases, os.getpid())
     out = Path(out_dir)
+    if (out / "DRAIN").exists():
+        sys.exit(f"[res] {out}/DRAIN is there from a drain: remove it to run the batch; nothing started")
+    _mark_leases(leases, os.getpid())
     out.mkdir(parents=True, exist_ok=True)
     todo = [j for j in jobs if status(out, j) != "ok"]
     print(
         f"[res] batch: {len(todo)} of {len(jobs)} jobs to run on {len(leases)} card(s); results in {out}",
         file=sys.stderr,
     )
-    pending: queue.Queue[Job] = queue.Queue()
-    for job in todo:
-        pending.put(job)
     shared = shared_options(argv) + (["--poll"] if detach else [])
     lock, procs, stopping = threading.Lock(), {}, threading.Event()
     counts = {"ok": 0, "failed": 0}
+    started: dict[str, Job] = {}  # this batch's jobs, whatever their end: none runs twice in one batch
+    current = {"jobs": jobs, "bad": ""}
+
+    def pick() -> Job | None:
+        """The first job of the job file as it is now that is neither ok nor started, else None; under ``lock``."""
+        try:
+            fresh = parse_jobs(jobs_file)
+            if not fresh and current["jobs"]:
+                raise JobFileError(f"--jobs {jobs_file} reads empty (an edit being saved?)")
+            current["jobs"], current["bad"] = fresh, ""
+        except JobFileError as exc:  # a half-written edit: keep the last good list, and say so once
+            if current["bad"] != str(exc):
+                print(f"[res] batch: {exc}; picking from the last good job list", file=sys.stderr)
+                current["bad"] = str(exc)
+        for job in current["jobs"]:
+            if job.id not in started and status(out, job) != "ok":
+                started[job.id] = job
+                return job
+        return None
 
     def worker(lease: str) -> None:
+        held = False
+        try:
+            held = work(lease)
+        finally:  # a card this batch no longer uses is free for the holder's next run, and lapses as any other
+            if not held:
+                _mark_leases([lease], 0)
+
+    def work(lease: str) -> bool:
+        """Run jobs on ``lease`` until none is left; True when it stops with a run that may still hold the card."""
         fails = 0
         while not stopping.is_set():
-            try:
-                job = pending.get_nowait()
-            except queue.Empty:
-                return
+            if draining(out, lease):
+                print(f"[res] batch: DRAIN in {out}: lease {lease}'s worker takes no more jobs", file=sys.stderr)
+                return False
+            with lock:
+                job = pick()
+            if job is None:
+                return False
             (out / f"{job.id}.status").write_text(f"running on lease {lease}\n")
             start = time.time()
             with open(out / f"{job.id}.log", "w") as log:
@@ -195,16 +251,16 @@ def run_batch(
                 procs.pop(lease, None)
                 counts["ok" if rc == 0 else "failed"] += 1
                 done = counts["ok"] + counts["failed"]
-            print(f"[res] batch {done}/{len(todo)}: {job.id} {result} on lease {lease} ({minutes:.1f} min)",
+            print(f"[res] batch {done} done: {job.id} {result} on lease {lease} ({minutes:.1f} min)",
                   file=sys.stderr)  # fmt: skip
             if detach and rc == 255:  # a polled job that lost its login may still hold the card
                 print(f"[res] batch: lost the login during {job.id}; lease {lease}'s worker stops, since its run may"
                       " still hold the card", file=sys.stderr)  # fmt: skip
-                return
+                return True
             fails = 0 if rc == 0 else fails + 1
             if fails >= MAX_FAILS_IN_A_ROW:
                 print(f"[res] batch: lease {lease} failed {fails} jobs in a row; its worker stops", file=sys.stderr)
-                return
+                return False
 
     def stop(signum: int, _frame: object) -> None:
         stopping.set()
@@ -225,6 +281,9 @@ def run_batch(
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
         _mark_leases(leases, 0)
+    # the file as it is now, plus any job this batch started that an edit has since dropped
+    listed = {j.id for j in current["jobs"]}
+    jobs = current["jobs"] + [j for i, j in started.items() if i not in listed]
     left = [j.id for j in jobs if status(out, j) != "ok"]
     print(f"[res] batch: {len(jobs) - len(left)} of {len(jobs)} ok" + (f"; not ok: {', '.join(left)}" if left else ""),
           file=sys.stderr)  # fmt: skip
