@@ -118,7 +118,7 @@ def _files(name: str, org: str) -> dict[str, str]:
             "  #   ref: main\n"
             "  # uncomment if tasks load motion data; optional: setup skips it for a user who can't read it\n"
             "  # - name: motion_datasets\n"
-            "  #   git: https://huggingface.co/datasets/esturman/motion_datasets\n"
+            "  #   git: https://huggingface.co/datasets/hcrl-isaac/motion_datasets\n"
             "  #   ref: main\n"
             "  #   optional: true\n"
         ),

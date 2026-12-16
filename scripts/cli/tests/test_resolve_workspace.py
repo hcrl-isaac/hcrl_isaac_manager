@@ -126,6 +126,35 @@ class OptionalDepsTest(unittest.TestCase):
         self.assertIn("motion_datasets", again, "the resolve loop's next pass keeps it too")
         self.assertEqual(runs, [["hf", "auth", "login", "--add-to-git-credential"]], "one login")
 
+    def test_a_readable_hf_repo_without_a_login_offers_one_once_for_pushing(self) -> None:
+        runs = []
+        with (
+            mock.patch.object(rw, "_git_credential", return_value=False),
+            mock.patch.object(rw, "hf_login_hint", return_value="hf auth login --add-to-git-credential"),
+            mock.patch.object(rw, "_hf_cli", return_value=["hf"]),
+            mock.patch.object(
+                rw.subprocess,
+                "run",
+                side_effect=lambda cmd, **k: runs.append(cmd) or types.SimpleNamespace(returncode=0),
+            ),
+            mock.patch("builtins.input", return_value=""),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            asked: set[str] = set()
+            rw.hf_login_for_push(self._hf(), asked, interactive=True)
+            rw.hf_login_for_push(self._hf(), asked, interactive=True)
+        self.assertEqual(runs, [["hf", "auth", "login", "--add-to-git-credential"]], "one login, on the first pass")
+
+    def test_a_hf_login_already_stored_is_not_asked_for(self) -> None:
+        out = io.StringIO()
+        with (
+            mock.patch.object(rw, "_git_credential", return_value=True),
+            mock.patch("builtins.input", side_effect=AssertionError("prompted")),
+            contextlib.redirect_stdout(out),
+        ):
+            rw.hf_login_for_push(self._hf(), set(), interactive=True)
+        self.assertEqual(out.getvalue(), "")
+
     def test_the_probe_never_prompts(self) -> None:
         seen = {}
 

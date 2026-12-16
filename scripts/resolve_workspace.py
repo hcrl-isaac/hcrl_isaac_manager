@@ -304,6 +304,46 @@ def hf_login_hint() -> str:
     return f"{pre}hf auth login --add-to-git-credential"
 
 
+def _hf_login(hint: str) -> bool:
+    """Ask, then run ``hf auth login --add-to-git-credential`` (``hf`` through uvx when not installed).
+
+    Returns:
+        Whether the login ran; when it did not, the reason and the command to run later have been printed.
+    """
+    if input("[resolve] log in now? [Y/n] ").strip().lower().startswith("n"):
+        print(f"[resolve] skipped. Later: `{hint}`, then `pls resolve` again.")
+        return False
+    if hint.startswith("git config"):
+        ans = input("[resolve] git has no credential helper; save the token in ~/.git-credentials (store)? [y/N] ")
+        if not ans.strip().lower().startswith("y"):
+            print(f"[resolve] git cannot keep the token without a helper; set one up, then `{hint}`.")
+            return False
+        subprocess.run(["git", "config", "--global", "credential.helper", "store"], check=False)
+    if subprocess.run([*_hf_cli(), "auth", "login", "--add-to-git-credential"], check=False).returncode != 0:
+        print(f"[resolve] ERROR hf login failed. Run `{hint}` yourself, then `pls resolve` again.")
+        return False
+    return True
+
+
+def hf_login_for_push(resolved: dict[str, dict], asked: set[str], interactive: bool) -> None:
+    """Offer a Hugging Face login once when a fetched dep lives there and git holds no token for it.
+
+    A public dataset fetches without one, but pushing bundles to it needs one.
+    """
+    hf = sorted(n for n, i in resolved.items() if urlparse(i["git"]).hostname == HF_HOST and n not in asked)
+    if not hf or _git_credential(HF_HOST):
+        return
+    asked.update(hf)
+    hint = hf_login_hint()
+    if not interactive:
+        print(f"[resolve] {', '.join(hf)} live on Hugging Face and git has no login for it: `{hint}` to push to them.")
+        return
+    print(
+        f"[resolve] {', '.join(hf)} live on Hugging Face; a login lets git push to them (huggingface.co/settings/tokens)."
+    )
+    _hf_login(hint)
+
+
 def hf_access(name: str, info: dict, interactive: bool) -> bool:
     """Try to make an unreachable Hugging Face repo readable: log in (asking first) when git has no credential.
 
@@ -326,17 +366,7 @@ def hf_access(name: str, info: dict, interactive: bool) -> bool:
     print(
         f"[resolve] {name} comes from {url}, which needs a Hugging Face login (a token from huggingface.co/settings/tokens)."
     )
-    if input("[resolve] log in now? [Y/n] ").strip().lower().startswith("n"):
-        print(f"[resolve] skipped. Later: `{hint}`, then `pls resolve` again.")
-        return False
-    if hint.startswith("git config"):
-        ans = input("[resolve] git has no credential helper; save the token in ~/.git-credentials (store)? [y/N] ")
-        if not ans.strip().lower().startswith("y"):
-            print(f"[resolve] git cannot keep the token without a helper; set one up, then `{hint}`.")
-            return False
-        subprocess.run(["git", "config", "--global", "credential.helper", "store"], check=False)
-    if subprocess.run([*_hf_cli(), "auth", "login", "--add-to-git-credential"], check=False).returncode != 0:
-        print(f"[resolve] ERROR {name}: hf login failed. Run `{hint}` yourself, then `pls resolve` again.")
+    if not _hf_login(hint):
         return False
     if reachable(url, info["ref"]):
         print(f"[resolve] {name}: {url} is readable now")
@@ -566,11 +596,14 @@ def main() -> None:
     # A repo's own deps are readable only once it is checked out, so resolve and update to a fixpoint.
     prev_names: set[str] | None = None
     warned: set[str] = set()
+    hf_asked: set[str] = set()
     try:
         while True:
             resolved = resolve(manifest)
             if args.update:  # only a fetch needs access; writing gitman.yaml alone lists everything
-                resolved = drop_unreachable(resolved, warned, sys.stdin.isatty() and sys.stdout.isatty())
+                interactive = sys.stdin.isatty() and sys.stdout.isatty()
+                resolved = drop_unreachable(resolved, warned, interactive)
+                hf_login_for_push(resolved, hf_asked, interactive)
             out.write_text(yaml.safe_dump(to_gitman(resolved, manifest), sort_keys=False))
             names = set(resolved)
             print(f"[resolve] wrote {out} with {len(resolved)} repos: {', '.join(sorted(resolved))}")
