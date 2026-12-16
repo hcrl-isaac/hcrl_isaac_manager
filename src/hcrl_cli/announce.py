@@ -332,14 +332,13 @@ def load_board(max_age: float = REFRESH_S) -> dict:
     board["fetched"] = time.time()  # a failed fetch also waits out the interval, so an outage costs one try a minute
     _write_json(path, board)
     q = f'subject:"{SUBJECT_TAG}"'
-    ids = (
-        set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d"))
-        | set(_list_ids(f'{q} subject:"project"', 200))
-        | set(_list_ids(f'{q} subject:"mailbox" newer_than:1d', 100))
-    )
+    names = set(_list_ids(f'{q} subject:"project"', 200))
+    ids = names | set(_list_ids(f"{q} newer_than:{MAX_EXPIRES.days + 1}d"))
+    ids |= set(_list_ids(f'{q} subject:"mailbox" newer_than:1d', 100))
     fresh = stamp(now() - dt.timedelta(minutes=10))  # Gmail search can lag this machine's own sends by minutes
     records = {mid: r for mid, r in board["records"].items() if mid in ids or (r and r.get("created", "") > fresh)}
-    for n, mid in enumerate(sorted(ids - set(records), reverse=True)):  # mail never changes: each is fetched once
+    todo = sorted(names - set(records)) + sorted(ids - names - set(records), reverse=True)  # names label the rest
+    for n, mid in enumerate(todo):  # mail never changes: each is fetched once
         if n >= FETCH_CAP:
             board["fetched"] = 0  # the rest come on the next call
             break
