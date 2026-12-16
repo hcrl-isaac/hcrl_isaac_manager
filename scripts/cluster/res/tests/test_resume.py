@@ -1,6 +1,7 @@
 """Auto-resume of a detached SLURM run its hold's end cut short."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -432,9 +433,7 @@ class AfterCutTest(StateTest):
 
 
 class AdoptTest(StateTest):
-    RUN_SH = (
-        "cache=/w/artifacts/res-eval/cache/c101-001-gpu2\nexport CUDA_VISIBLE_DEVICES=GPU-a RES_EVAL_DEVICE=cuda:0\n"
-    )
+    RUN_SH = ev.slurm_runner_script(_stage().t, "/w/artifacts/res-eval/abc", "train.py", [], "/w", python="py")
 
     def adopt(self, argv: list[str] = ARGV, job: str = "", leased: list[str] = ()) -> list:
         files = {"pls_argv.json": json.dumps(argv), "run.sh": self.RUN_SH}
@@ -454,7 +453,6 @@ class AdoptTest(StateTest):
             return resume.adopt("horizon", ["abc"], "Kick", [POOL], job)
 
     def test_a_cut_run_dropped_from_the_table_goes_back_with_its_card_and_cut_hold(self) -> None:
-        resume.event(kind="resume_failed", label="resume:100/abc", cut_job="100", new_job="105901")
         [(label, st)] = self.adopt()
         self.assertEqual((label, st.dir, st.t.host, st.t.gpu, st.t.uuid, st.t.job),
                          ("resume:100", "/w/artifacts/res-eval/abc", "c101-001", 2, "GPU-a", "100"))  # fmt: skip
@@ -464,17 +462,23 @@ class AdoptTest(StateTest):
         self.assertEqual(resume.claim(st, "Kick"), "")
 
     def test_another_holders_or_a_leased_or_an_unplaceable_run_is_refused(self) -> None:
-        resume.event(kind="resume_failed", label="resume:100/abc", cut_job="100")
         for kw, why in (({"argv": ["--holder", "Other", "x"]}, "no recorded launch by Kick"),
                         ({"leased": ["/w/artifacts/res-eval/abc"]}, "a lease still records")):  # fmt: skip
             with self.assertRaises(SystemExit) as e:
                 self.adopt(**kw)
             self.assertIn(why, str(e.exception))
-        resume.EVENTS.write_text("")
+        with mock.patch.object(self, "RUN_SH", self.RUN_SH.replace("another step of job 100", "")):
+            with self.assertRaises(SystemExit) as e:
+                self.adopt()
+            self.assertIn("pass --job", str(e.exception))
+            self.assertEqual(self.adopt(job="100")[0][0], "resume:100")
+        with resume._locked() as table:
+            table["pending"]["/w/artifacts/res-eval/abc"]["pid"] = os.getppid()  # a live watch resumes it
         with self.assertRaises(SystemExit) as e:
             self.adopt()
-        self.assertIn("pass --job", str(e.exception))
-        self.assertEqual(self.adopt(job="100")[0][0], "resume:100")
+        self.assertIn("being resumed by a watch", str(e.exception))
+        with resume._locked() as table:
+            table["pending"].clear()
         with resume._locked() as table:
             table["resumed"]["/w/artifacts/res-eval/abc"] = "/w/new"
         with self.assertRaises(SystemExit):

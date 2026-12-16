@@ -96,8 +96,9 @@ def pending_stages(holder: str, pools: list) -> list[tuple[str, ev.Stage]]:
     return out
 
 
-RUN_CARD = re.compile(r"res-eval/cache/(\S+?)-gpu(\d+)")  # run.sh's per-card cache dir names the run's card
-RUN_UUID = re.compile(r"CUDA_VISIBLE_DEVICES=(GPU-[\w-]+)")
+RUN_CARD = re.compile(r"res-eval/([^\s/'\"]+?)-gpu(\d+)")  # a SLURM run.sh's per-card Kit cache names its card
+RUN_UUID = re.compile(r"CUDA_VISIBLE_DEVICES='?(GPU-[\w-]+)")
+RUN_JOB = re.compile(r"another step of job (\d+)")
 
 
 def adopt(on: str, stage_ids: list[str], holder: str, pools: list, job: str = "") -> list[tuple[str, ev.Stage]]:
@@ -107,20 +108,19 @@ def adopt(on: str, stage_ids: list[str], holder: str, pools: list, job: str = ""
         on: The SLURM cluster the runs' stages are on.
         stage_ids: Stage dirs, or their last components.
         holder: The caller, whom each run's recorded launch must name.
-        job: The hold that cut them; read from the event log when empty.
+        job: The hold that cut them; read from each run.sh when empty.
     """
     pool = next((p for p in pools if p.name == on and p.kind == "slurm"), None)
     if pool is None:
         sys.exit(f"[resume] --adopt takes --on <a SLURM cluster>, not {on!r}")
     login = ev.make_target(pool, "login", 0, "-", "-")
-    rows = [json.loads(x) for x in EVENTS.read_text().splitlines()] if EVENTS.is_file() else []
     with ls.locked_store() as leases:
         recorded = [d for x in leases for d in (*x.stages, x.stage) if d]
     out = []
     for sid in stage_ids:
         name = sid.rstrip("/").rsplit("/", 1)[-1]
         stage = ev.Stage(login)
-        stage.dir = sid if sid.startswith("/") else f"{login.scratch}/res-eval/{name}"
+        stage.dir = sid.rstrip("/") if sid.startswith("/") else f"{login.scratch}/res-eval/{name}"
         if any(d.rstrip("/").endswith("/" + name) for d in recorded):
             sys.exit(f"[resume] a lease still records stage {name}: `pls run --watch --holder {holder}` watches it")
         argv = json.loads(move.read_stage(stage, "pls_argv.json") or "[]")
@@ -128,14 +128,16 @@ def adopt(on: str, stage_ids: list[str], holder: str, pools: list, job: str = ""
             sys.exit(f"[resume] stage {name} has no recorded launch by {holder}")
         run_sh = move.read_stage(stage, "run.sh") or ""
         card, uuid = RUN_CARD.search(run_sh), RUN_UUID.search(run_sh)
-        cut = job or next((str(r["cut_job"]) for r in reversed(rows)
-                           if r.get("cut_job") and str(r.get("label", "")).endswith("/" + name)), "")  # fmt: skip
+        cut = job or ((m := RUN_JOB.search(run_sh)) and m[1]) or ""
         if not card or not uuid or not cut:
             missing = "its hold (pass --job)" if card and uuid else "its card in run.sh"
             sys.exit(f"[resume] stage {name}: cannot tell {missing}")
         with _locked() as table:
             if done := table["resumed"].get(stage.dir):
                 sys.exit(f"[resume] stage {name} was already resumed as {done}")
+            pid = int((table["pending"].get(stage.dir) or {}).get("pid") or 0)
+            if pid and _alive(pid):
+                sys.exit(f"[resume] stage {name} is being resumed by a watch (pid {pid})")
             table["pending"][stage.dir] = {"holder": holder, "pool": pool.name, "host": card[1], "gpu": int(card[2]),
                                            "job": cut, "uuid": uuid[1], "pid": 0}  # fmt: skip
         st = ev.Stage(ev.make_target(pool, card[1], int(card[2]), cut, uuid[1]))
@@ -601,7 +603,8 @@ def _relaunch(
             print(f"[resume] {label}: the relaunch on card {on} failed (its output above)", file=sys.stderr)
             return None
         print(f"[resume] {label}: the relaunch on hold {new_job} failed (its output above); hold {new_job} stays held"
-              f" to relaunch it by hand from model_{ckpt}.pt (`{drop}` releases it)", file=sys.stderr)  # fmt: skip
+              f" for the next `pls run --watch --holder {holder}` to relaunch it (`{drop}` releases it)",
+              file=sys.stderr)  # fmt: skip
         return None
     new = ev.Stage(ev.make_target(*_card(found[-1], holder)))
     new.dir = found[-1]
