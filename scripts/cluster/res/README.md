@@ -200,7 +200,9 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   A replacement still queued after 6 h is noted once with its queue reason. Only a running watch resumes: after a
   session restart, `pls run --watch --holder <you>` re-arms its runs' watches, including a cut run whose resume the
   dead watch left unfinished (it rejoins the same replacement hold). A failed relaunch leaves its replacement held and
-  says how to drop it (`pls res drop --on <cluster> <job>`). `pls res events [--follow]` prints every replacement hold
+  says how to drop it (`pls res drop --on <cluster> <job>`), and the run stays for the next `pls run --watch`. A cut
+  run no watch resumes any more goes back with `pls run --watch --adopt <stage id> ... --on <cluster> --holder <you>`
+  (its cut hold from `pls res events`, or `--job`), which resumes and watches only those runs. `pls res events [--follow]` prints every replacement hold
   and resume as JSON lines.
 - `pls run --move <lease> --to <same|lease:<id>|host:gpu> --holder <you>` moves a detached `train.py` run, e.g. off a
   node whose hold ends: it claims the target first, waits (`--wait`, 30 min) for a checkpoint newer than any on the
