@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fresh machine: install uv if missing, then run `pls setup` (or `./bootstrap.sh <verb> ...`) before pls is installed.
+# Fresh machine: install uv if missing, then run `pls setup` (or `./install.sh <verb> ...`) before pls is installed.
 # Needs only sh + curl; `pls deps` (part of setup) creates the ilab venv that puts `pls` on PATH.
 set -eu
 cd "$(dirname "$0")"

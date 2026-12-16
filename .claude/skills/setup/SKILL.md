@@ -21,7 +21,7 @@ Ask before anything that installs system packages or needs sudo; everything else
 ## 2. Install
 
 ```bash
-./bootstrap.sh          # fresh machine: installs uv if missing, then runs `pls setup`
+./install.sh          # fresh machine: installs uv if missing, then runs `pls setup`
 pls setup               # later: reinstall or reconfigure (from the ilab venv)
 ```
 
@@ -60,7 +60,7 @@ Done when the arch list covers the GPU (e.g. `sm_120` for an RTX 50xx), the smok
 
 | symptom | cause and fix |
 | ------- | ------------- |
-| `pls: command not found` | the venv isn't active: `ilab`, or `./bootstrap.sh deps` to add `pls` to an existing venv |
+| `pls: command not found` | the venv isn't active: `ilab`, or `./install.sh deps` to add `pls` to an existing venv |
 | `[install][ERROR] Isaac Lab 3 has no pip release` | `workspace.yaml` says `mode: pip`: set `source`, rerun `pls setup` |
 | `needs a Python 3.12 venv` | an old 3.11 `ilab`: `pls clean && pls setup` (note any custom `workspace.yaml` entries first; clean deletes it) |
 | `no kernel image is available` / sm_* missing | a torch build without your GPU's arch: never install torch by hand; `pls setup` restores the lock's |

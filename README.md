@@ -11,9 +11,9 @@ Working with Claude Code: [CLAUDE.md](CLAUDE.md) describes the workspace for a C
 
 ## Prerequisites
 
-- `$HOME/.local/bin` on your `PATH`, and `sh` + `curl` (`./bootstrap.sh` installs uv if it is missing).
+- `$HOME/.local/bin` on your `PATH`, and `sh` + `curl` (`./install.sh` installs uv if it is missing).
 
-All workspace commands go through `pls` (below). On a fresh machine, `./bootstrap.sh` runs `pls setup` before `pls`
+All workspace commands go through `pls` (below). On a fresh machine, `./install.sh` runs `pls setup` before `pls`
 is installed; afterwards `pls` is on your PATH whenever the `ilab` venv is active.
 
 ## Configure the workspace
@@ -53,8 +53,8 @@ after a repo adds a dependency in its `dependencies.yaml`, or to fetch each repo
 ## Install (local)
 
 ```bash
-./bootstrap.sh          # a fresh machine: installs uv, then runs `pls setup`
-./bootstrap.sh deps     # a checkout that already has ilab: adds pls to it, removes nothing
+./install.sh          # a fresh machine: installs uv, then runs `pls setup`
+./install.sh deps     # a checkout that already has ilab: adds pls to it, removes nothing
 pls setup               # afterwards (from the ilab venv), to reinstall or reconfigure
 ```
 
@@ -162,7 +162,7 @@ pls run --on <host>:<gpu> --holder <you> -- video_recorder \
 ## pls
 
 `pls` is the workspace command line (`src/hcrl_cli`), installed into the `ilab` venv by `pls deps`; `pls --help`
-lists its verbs, grouped by what they do, and each verb has its own `--help`. On a fresh machine `./bootstrap.sh`
+lists its verbs, grouped by what they do, and each verb has its own `--help`. On a fresh machine `./install.sh`
 installs uv and runs `pls setup` before `pls` exists.
 
 Every command that acts somewhere else names the place with `--on <where>`:

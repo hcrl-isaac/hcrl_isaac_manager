@@ -1,4 +1,4 @@
-"""`pls` (src/hcrl_cli): verb dispatch, argument pass-through, pickers, setup gating, packaging and bootstrap.sh.
+"""`pls` (src/hcrl_cli): verb dispatch, argument pass-through, pickers, setup gating, packaging and install.sh.
 
 Every process step is stubbed: nothing is installed, probed or launched.
 """
@@ -786,7 +786,7 @@ class PackagingTest(unittest.TestCase):
             env = {"PATH": f"{stub}:/usr/bin:/bin", "HOME": stub}
             for args, verb in (([], "setup"), (["res", "pools"], "res pools")):
                 out = subprocess.run(
-                    ["sh", str(ROOT / "bootstrap.sh"), *args], env=env, capture_output=True, text=True, check=True
+                    ["sh", str(ROOT / "install.sh"), *args], env=env, capture_output=True, text=True, check=True
                 ).stdout.splitlines()
                 self.assertEqual(out[0], f"PYTHONPATH={ROOT}/src")
                 self.assertEqual(out[1], f"run --no-project --python 3.11 python -m hcrl_cli {verb}")
