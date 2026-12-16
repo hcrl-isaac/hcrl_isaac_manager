@@ -436,6 +436,20 @@ class TestBoard(unittest.TestCase):
                 an.load_board()  # not throttled: the rest is still owed
                 self.assertEqual(rec.call_count, len(ids))
 
+    def test_a_cold_cache_reads_project_names_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
+            names = ["p1", "p2"]
+            items = [f"m{i:03d}" for i in range(an.FETCH_CAP + 5)]
+            lists = {"project": names, "newer": items + names}
+            with (
+                mock.patch.object(
+                    an, "_list_ids", side_effect=lambda q, limit=500: next((v for k, v in lists.items() if k in q), [])
+                ),
+                mock.patch.object(an, "_record", side_effect=lambda mid: None) as rec,
+            ):
+                an.load_board()
+            self.assertEqual([c.args[0] for c in rec.call_args_list[:2]], names)
+
     def test_own_recent_sends_survive_a_lagging_search(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
             old = {"kind": "ack", "item": "a0", "by": BFM, "created": an.stamp(an.now() - dt.timedelta(hours=1))}
