@@ -36,6 +36,12 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
   It comes with `hcrl_sim2real`, ships with every `pls run --on` run's code (`BOOSTER_DEPLOY_ROOT`), and is never
   installed or imported.
 - **`resources/IsaacLab/`**: the Isaac Lab 3 source clone, at the ref in `workspace.defaults.yaml`.
+- **`resources/hcrl_retargeting/`**: kinematic retargeting (`holosoma_retargeting/`, installed editable into `ilab`) and
+  CAFE-MPC feasibility (`cafe_mpc/`, its own venv: it pins numpy 2), present when a project depends on it. It replaces
+  `resources/holosoma/`, kept as an archive.
+- **`pls map`** prints the workspace as YAML: the selected projects and every repo with what it holds (`kind`,
+  `description`, from `workspace.defaults.yaml` `repos:` and the catalog), its ref, which repos require it, and whether
+  it is checked out. Start there to explain the workspace to someone.
 - Which repos are present: `workspace.defaults.yaml` (`always`, `available_projects`, `refs`) merged with the
   gitignored per-user `workspace.yaml`; `pls resolve` turns that into a flat `gitman.yaml` and fetches every repo.
   A repo without a `refs:` entry tracks `main`. A task repo outside the catalog is a `workspace.yaml` `projects:`

@@ -47,9 +47,9 @@ def _resources_dir() -> str:
 RESOURCES_DIR = _resources_dir()
 # repos that join a set only through a worktree of their own: without one, a run imports the target's own install
 WT_ONLY_REPOS = ("holosoma",)
-# repo -> its importable package root inside the repo, where that is not the repo root (holosoma's is the
-# retargeting package the workspace installs editable); every other repo imports from its root
-SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting"}
+# repo -> its importable package root inside the repo, where that is not the repo root (the kinematic retargeting
+# package the workspace installs editable; hcrl_retargeting replaces holosoma); every other repo imports from its root
+SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting", "hcrl_retargeting": "holosoma_retargeting"}
 # robot deployment repos that hcrl_sim2real's deploy sim reads, shipped but never installed or imported: repo -> the
 # variable a run finds it by
 DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}

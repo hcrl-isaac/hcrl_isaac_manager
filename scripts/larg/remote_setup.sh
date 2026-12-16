@@ -61,7 +61,8 @@ fi
 uv pip install --python "$PY" rsl_rl-lib
 
 echo "[setup] workspace packages"
-for d in resources/robot_rl resources/*_tasks resources/*_robots resources/holosoma/src/holosoma_retargeting; do
+for d in resources/robot_rl resources/*_tasks resources/*_robots resources/holosoma/src/holosoma_retargeting \
+    resources/hcrl_retargeting/holosoma_retargeting; do
     if [ -d "$d" ] && { [ -f "$d/setup.py" ] || [ -f "$d/pyproject.toml" ]; }; then
         uv pip install --python "$PY" --torch-backend cu128 --extra-index-url https://pypi.nvidia.com -e "$d"
     elif [ -d "$d" ]; then

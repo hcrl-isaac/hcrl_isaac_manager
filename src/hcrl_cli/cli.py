@@ -103,6 +103,7 @@ VERBS: dict[str, tuple[str, str, str, Callable[[list[str]], None]]] = {
     "setup": ("workspace", "[--on C | --add NAME]", "install this machine; or build/push a cluster's image, or add a cluster", _setup),
     "deps": ("workspace", "", "manager base env: the ilab venv (with pls), uv, gitman, git-lfs, W&B creds", _no_args(workspace.deps)),
     "install": ("workspace", "", "layer Isaac Lab 3 (uv-locked source clone) + every workspace package onto the ilab venv", _no_args(workspace.install)),
+    "map": ("workspace", "", "YAML map of the workspace: projects, each repo's role, ref and dependents", workspace.map_),
     "resolve": ("workspace", "[args]", "merge selection + defaults -> gitman.yaml, fetch every repo under resources/", workspace.resolve),
     "sync": ("workspace", "<host> [args]", "push this workspace + Claude sessions to a peer box", _first("host", infra.sync)),
     "new": ("workspace", "<name>", "scaffold a new <name>_tasks repo under resources/", _first("name", _new)),

@@ -28,8 +28,8 @@ MANAGER_DIR = Path(__file__).resolve().parents[2]
 # Packages Isaac Lab's lock installs in the image venv; a PyPI torch would replace its +cu128/+cu130 build.
 BASE_PROVIDED = {"torch", "torchvision", "isaaclab", "isaacsim"}
 
-# Nested packages outside the catalogue: only holosoma's retargeting package is a runtime dependency.
-NESTED_PACKAGES = ("holosoma/src/holosoma_retargeting",)
+# Nested packages outside the catalogue: only the kinematic retargeting package is a runtime dependency.
+NESTED_PACKAGES = ("holosoma/src/holosoma_retargeting", "hcrl_retargeting/holosoma_retargeting")
 
 
 def normalize(name: str) -> str:
