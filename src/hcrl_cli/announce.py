@@ -739,17 +739,51 @@ def show(args: argparse.Namespace) -> None:
         print(f"{it['created']} to {to}{done}\n{render(it, board['projects'])}\n")
 
 
-def inbox(args: argparse.Namespace) -> None:
-    """Print the live items to the caller's project that it hasn't acked; silent when there are none."""
+def _unacked(board: dict, pid: str) -> list[dict]:
+    return [it for it in for_project(board, pid) if not acked(board, it["id"], pid)]
+
+
+def _print_inbox(items: list[dict], board: dict, pid: str) -> None:
+    print(deliver(items, board["projects"]).replace(" (pls announce; shown once per session)", " (pls announce inbox)"))
+    print(f"\nOnce your project has acted on or passed on an item: pls-announce ack <id> --project {pid}")
+
+
+def _my_project(args: argparse.Namespace) -> str:
     pid, _ = identity(args.project)
     if not pid:
         raise AnnounceError("[announce] can't tell which project this is: pass --project or set PLS_PROJECT")
+    return pid
+
+
+def inbox(args: argparse.Namespace) -> None:
+    """Print the live items to the caller's project that it hasn't acked; silent when there are none."""
+    pid = _my_project(args)
     board = load_board()
-    items = [it for it in for_project(board, pid) if not acked(board, it["id"], pid)]
-    if not items:
-        return
-    print(deliver(items, board["projects"]).replace(" (pls announce; shown once per session)", " (pls announce inbox)"))
-    print(f"\nOnce your project has acted on or passed on an item: pls-announce ack <id> --project {pid}")
+    if items := _unacked(board, pid):
+        _print_inbox(items, board, pid)
+
+
+def watch(args: argparse.Namespace) -> None:
+    """Block until the caller's project has an unacked item, then print its inbox and exit 0.
+
+    A session runs it as a background command, so the command's exit wakes the idle session; it exits 3 after
+    --timeout so the caller re-arms it before its tool's own limit kills it.
+    """
+    pid = _my_project(args)
+    end = time.time() + parse_duration(args.timeout).total_seconds()
+    while True:
+        try:
+            board = load_board(max_age=0)
+        except AnnounceError as e:
+            print(e, file=sys.stderr, flush=True)
+        else:
+            if items := _unacked(board, pid):
+                _print_inbox(items, board, pid)
+                return
+        if time.time() >= end:
+            print(f"[announce] no mail for {args.timeout}; run watch again")
+            sys.exit(3)
+        time.sleep(args.interval)
 
 
 def log(args: argparse.Namespace) -> None:
@@ -888,6 +922,7 @@ USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--b
        pls announce reply ID [--urgent --why WHY] [--project P] TEXT   answer an item; it reaches the thread that sent it
        pls announce ack ID [--project P]  acknowledge an announcement for your project (lifts any block on it)
        pls announce inbox [--project P]   items to your project it hasn't acked (a coordinator's check each turn)
+       pls announce watch [--project P] [--timeout 110m]  wait for one; a mailbox session runs it in the background
        pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
        pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
@@ -922,6 +957,10 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("--project")
     elif verb == "inbox":
         sp.add_argument("--project")
+    elif verb == "watch":
+        sp.add_argument("--project")
+        sp.add_argument("--interval", type=float, default=15.0)
+        sp.add_argument("--timeout", default="110m")
     elif verb == "list":
         sp.add_argument("--all", action="store_true")
     elif verb == "log":
@@ -948,6 +987,7 @@ SUBCOMMANDS = {
     "reply": reply,
     "ack": ack,
     "inbox": inbox,
+    "watch": watch,
     "list": show,
     "log": log,
     "projects": projects,

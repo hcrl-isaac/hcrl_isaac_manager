@@ -6,6 +6,7 @@ Gmail is stubbed: the board is an in-memory dict and mail is recorded, never sen
 import argparse
 import datetime as dt
 import email
+import io
 import email.policy
 import json
 import os
@@ -300,7 +301,7 @@ class TestInbox(Base):
     """A coordinator has no hook, so it checks its inbox each turn with --project and acks what it has acted on."""
 
     def inbox(self, project: str | None = "infra") -> str:
-        with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             an.inbox(argparse.Namespace(project=project))
         return out.getvalue()
 
@@ -333,6 +334,35 @@ class TestInbox(Base):
         self.board = board(item("i1", [INFRA], frm=WMFB))
         an.ack(argparse.Namespace(id="i1", project=INFRA))
         self.assertEqual(self.inbox(INFRA), "")
+
+    def test_watch_returns_once_mail_lands(self) -> None:
+        polls = []
+
+        def sleep(_: float) -> None:
+            polls.append(1)
+            if len(polls) == 2:
+                self.board["items"]["i1"] = item("i1", [INFRA], frm=WMFB)
+
+        args = an._subparser("watch").parse_args(["--project", INFRA])
+        with (
+            mock.patch.object(an.time, "sleep", side_effect=sleep),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            an.watch(args)
+        self.assertEqual(len(polls), 2)
+        self.assertIn("announcement i1", out.getvalue())
+
+    def test_watch_times_out_with_code_3(self) -> None:
+        args = an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "1m"])
+        clock = iter([0.0, 30.0, 61.0])
+        with (
+            mock.patch.object(an.time, "time", side_effect=lambda: next(clock)),
+            mock.patch.object(an.time, "sleep"),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            an.watch(args)
+        self.assertEqual(stop.exception.code, 3)
 
     def test_reply_acks_the_item(self) -> None:
         self.board = board(item("i1", [INFRA], frm=WMFB))
