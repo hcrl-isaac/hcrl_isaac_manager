@@ -310,12 +310,44 @@ class TargetTest(unittest.TestCase):
         t = ev.make_target(Pool("desk", "ssh", {"user": "u"}), "box", 0)
         runner = ev.runner_script(t, "/s", "x.py", [], [], limit=7200)
         self.assertIn("setsid bash -c", runner)
-        self.assertIn("limit $$ 7200 2h 0 /s/log 0s >> /s/log 2>&1 < /dev/null &", runner)
+        self.assertIn("limit $$ 7200 2h 0 /s/log 0s 120 /s 'SimulationContext cleared'", runner)
         self.assertIn('kill -TERM -- -"$p"', runner)
         self.assertIn('kill -KILL -- -"$p"', runner)
         self.assertLess(runner.index("limit $$"), runner.index('"$py" x.py'), "the watcher starts before the run")
         self.assertEqual(subprocess.run(["bash", "-n"], input=runner, text=True).returncode, 0)
-        self.assertNotIn("setsid", ev.runner_script(t, "/s", "x.py", [], []), "no limit, no watcher")
+        self.assertIn("limit $$ 0 0s 0 /s/log", ev.runner_script(t, "/s", "x.py", [], []), "no limit: shutdown only")
+
+    def _hung_run(self, d: str, before: str) -> str:
+        """Run the box runner's traps and watcher over a script that prints ``before`` and the cleared line, then
+        hangs; returns its recorded status."""
+        t = ev.make_target(Pool("desk", "ssh", {"user": "u"}), "box", 0)
+        runner = ev.runner_script(t, d, "x.py", [], [])
+        traps = "\n".join(line for line in runner.splitlines() if line.startswith("trap "))
+        with mock.patch.object(ev, "SHUTDOWN_S", 2):
+            watch = ev._limit_lines(d, 0)
+        hang = f"echo {shlex.quote(before)} >> {d}/log; echo 'SimulationContext cleared' >> {d}/log; sleep 300"
+        proc = subprocess.Popen(
+            ["bash", "-c", f"{traps}\n{watch}\n{hang}"], start_new_session=True, stderr=subprocess.DEVNULL
+        )
+        self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL))
+        proc.wait(30)
+        return Path(d, "status").read_text().strip()
+
+    def test_a_run_hung_in_shutdown_after_its_work_is_ended_as_finished(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self._hung_run(d, '{"success": 0.8}'), "0")
+            self.assertIn("still shutting down", Path(d, "log").read_text())
+
+    def test_a_hung_shutdown_after_a_traceback_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self._hung_run(d, "Traceback (most recent call last):"), "1")
+
+    def test_the_slurm_runner_ends_a_hung_shutdown_too(self) -> None:
+        t = ev.Target("amd-rtx", "slurm", "c571-003", 3, "u@login", "/w", "/w/artifacts", job="35", uuid="GPU-ab")
+        runner = ev.slurm_runner_script(t, "/x", "/workspace/ext/r/s.py", [], "/c")
+        self.assertIn("grep -qF 'SimulationContext cleared'", runner)
+        self.assertIn('[ -n "$finished" ] && rc=0', runner)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=runner, text=True).returncode, 0)
 
     def test_max_hours_caps_the_timeout(self) -> None:
         pool = Pool("desk", "ssh", {"user": "u", "max_hours": 2})
@@ -2116,9 +2148,26 @@ class ResolveRootTest(unittest.TestCase):
         with self.probe(0):
             self.assertEqual(ev.resolve_root(self.t, "isaac3-v300"), "/var/local/u/isaac3-v300")
             self.assertEqual(ev.resolve_root(self.t, "/opt/isaac3"), "/opt/isaac3")
-        self.assertEqual(
-            self.probed, ["[ -x /var/local/u/isaac3-v300/venv/bin/python ]", "[ -x /opt/isaac3/venv/bin/python ]"]
-        )
+        self.assertTrue(self.probed[0].startswith("[ -x /var/local/u/isaac3-v300/venv/bin/python ]"))
+        self.assertTrue(self.probed[1].startswith("[ -x /opt/isaac3/venv/bin/python ]"))
+
+    def test_a_kit_less_root_is_used_with_a_warning(self) -> None:
+        with self.probe(4), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ev.resolve_root(self.t, "isaac3-v300"), "/var/local/u/isaac3-v300")
+        self.assertIn("kit-less", err.getvalue())
+        self.assertIn("site-packages/isaacsim/__init__.py", self.probed[0])
+
+    def test_no_root_on_a_box_whose_ilab_is_not_isaac_lab_3_is_refused(self) -> None:
+        pool = Pool("larg", "ssh", {"user": "u", "recorder_root": "/var/local/u/isaac3-v300"})
+        with self.probe(1), self.assertRaises(SystemExit) as cm:
+            ev.refuse_isaac_lab_2(self.t, pool)
+        self.assertIn("pass --root", str(cm.exception.code))
+        self.assertIn("recorder_root is /var/local/u/isaac3-v300", str(cm.exception.code))
+        self.assertEqual(self.probed[-1], "[ -d /var/local/u/hcrl_isaac_manager/ilab/lib/python3.12 ]")
+        with self.probe(0):
+            ev.refuse_isaac_lab_2(self.t, pool)
+        with self.probe(255):
+            ev.refuse_isaac_lab_2(self.t, pool)  # unreachable: staging reports it
 
     def test_a_root_without_a_venv_is_refused_naming_the_path_tried(self) -> None:
         with self.probe(1), self.assertRaises(SystemExit) as cm:
