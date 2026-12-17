@@ -331,6 +331,7 @@ class AfterCutTest(StateTest):
         self.continued = "/w/artifacts/res-eval/hand"  # its launch --load_run's the cut run's W&B run
         new, launched = self.run_cut()
         self.assertEqual((new, launched), (None, []), "no second relaunch of the same lineage")
+        self.assertIn("another stage already continues", self.announced[-1][1])
         with resume._locked() as table:
             self.assertEqual(table["resumed"][_stage().dir], "/w/artifacts/res-eval/hand", "no later watch tries")
         self.assertEqual(self.events()[-1]["kind"], "resume_refused")
@@ -357,6 +358,8 @@ class AfterCutTest(StateTest):
 
     def test_a_run_that_crashed_on_a_live_hold_is_announced_and_a_stopped_one_is_not(self) -> None:
         with mock.patch.object(resume, "hold_end", lambda t: {"state": "RUNNING"}), mock.patch.object(
+            follow, "_probe", lambda st, cmd: "gone\n1"
+        ), mock.patch.object(
             resume.move, "read_stage", lambda st, rel: {"status": "1"}.get(rel)
         ), mock.patch("sys.stderr"):  # fmt: skip
             self.assertIsNone(resume.after_cut(_stage(), "Kick", "lease/abc"))
@@ -815,10 +818,14 @@ class WatchTest(unittest.TestCase):
         with mock.patch.object(follow, "_watch_once", lambda *a: 1), mock.patch("sys.stderr"):
             follow.watch(st, "e/p/xyz", 2000, "lbl", holder="Kick")
         self.assertEqual(len(self.announced), 1)
-        self.ended = "1"
+        self.ended = ""  # its runner lives: a stall or a lost log, never an end
         with mock.patch.object(follow, "_watch_once", lambda *a: 1), mock.patch("sys.stderr"):
             follow.watch(st, "e/p/xyz", 2000, "lbl", holder="Kick")
-        self.assertIn("why: the run exited 1", self.announced[-1][1])
+        self.assertIn("is no longer watched", self.announced[-1][1])
+        self.ended = "gone\n1"
+        with mock.patch.object(follow, "_watch_once", lambda *a: 1), mock.patch("sys.stderr"):
+            follow.watch(st, "e/p/xyz", 2000, "lbl", holder="Kick")
+        self.assertIn("why: the run exited 1", self.announced[-1][1], "its real end still reaches the project")
 
     def test_a_cut_slurm_run_is_watched_on_after_its_resume(self) -> None:
         old, new = _stage(), _stage(job="105901")

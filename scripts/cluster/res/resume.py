@@ -443,7 +443,7 @@ def chain_count(stage: ev.Stage) -> int:
 
 
 def continued_by(t: ev.Target, stage_dir: str, url: str) -> str:
-    """Another stage on ``t``'s cluster whose recorded launch loads ``url``'s W&B run, or "".
+    """Another stage on ``t``'s cluster that trained from ``url``'s W&B run (its launch loads it), or "".
 
     A run resumed by hand (or by a watch on another machine) is not in this machine's resume table; its stage is.
     """
@@ -452,8 +452,10 @@ def continued_by(t: ev.Target, stage_dir: str, url: str) -> str:
         return ""
     q = shlex.quote
     root = f"{t.scratch}/res-eval"
-    out = _login(t, f"for f in $(grep -l -F -- {q('/runs/' + rid[1])} {q(root)}/*/pls_argv.json 2>/dev/null);"
-                    ' do echo "== $f"; cat "$f"; echo; done; true')  # fmt: skip
+    # a relaunch that never trained continues nothing: the run still needs its resume
+    out = _login(t, f"for f in $(grep -l -F -- {q('/runs/' + rid[1])} {q(root)}/*/pls_argv.json 2>/dev/null); do"
+                    ' grep -q "Learning iteration" "${f%/*}/log" 2>/dev/null && { echo "== $f"; cat "$f"; echo; };'
+                    " done; true")  # fmt: skip
     for block in out.split("== ")[1:]:
         path, _, raw = block.partition("\n")
         d = path.strip().rsplit("/", 1)[0]
@@ -501,6 +503,7 @@ def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
         print(f"[resume] {label}: not resumed: stage {other} already loads {url}", file=sys.stderr)
         event(kind="resume_refused", label=label, holder=holder, why=f"continued by {other}", url=url)
         _mark_resumed(stage.dir, other)
+        notify.milestone("continued", stage, holder, label, wandb=url, continued_by=other)
         return None
     have = move.wandb_checkpoints(url)
     if not have:
@@ -518,15 +521,11 @@ def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
 
 
 def _announce_end(stage: ev.Stage, holder: str, label: str, why: str) -> None:
-    """Announce a run the watch saw end that no resume picks up: finished, or ended early (a stop is no news)."""
-    if why == "stopped on purpose":
-        return
+    """Announce a run the watch saw end that no resume picks up (a stop is no news)."""
     import follow
 
-    seen = notify.facts(stage)
-    kind = "finished" if why == "finished" else "ended"
-    notify.milestone(kind, stage, holder, label, why=None if kind == "finished" else why,
-                     watch=follow.VERDICTS.get(stage.dir), **seen)  # fmt: skip
+    if why != "stopped on purpose":
+        follow.announce_end(stage, 0 if why == "finished" else 1, label, holder, why=why)
 
 
 def _failed(stage: ev.Stage, holder: str, label: str, why: str, rec: dict[str, str], **more: object) -> None:

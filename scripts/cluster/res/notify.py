@@ -32,6 +32,8 @@ WORDS = {
     "resume_unconfirmed": "was relaunched, but its resume is NOT confirmed",
     "resume_failed": "was NOT resumed",
     "ended": "ended before its target",
+    "unwatched": "is no longer watched (stalled, or its log went unreadable); it may still be running",
+    "continued": "was not resumed: another stage already continues its W&B run",
 }
 
 
@@ -49,7 +51,7 @@ def facts(stage: Stage) -> dict[str, str]:
     log = shlex.quote(f"{stage.dir}/log")
     out = follow._probe(
         stage,
-        f"grep -m1 -oE 'https://[^ ]+/runs/[A-Za-z0-9]+' {log}; echo __IT__; grep -oE 'Learning iteration [0-9]+/[0-9]+'"
+        f"grep -oE 'https://[^ ]+/runs/[A-Za-z0-9]+' {log} | tail -n 1; echo __IT__; grep -oE 'Learning iteration [0-9]+/[0-9]+'"
         f" {log} | tail -n 1; echo __ERR__; grep -E {shlex.quote(FAILURE)} {log} | tail -n 3",
     )
     url, _, rest = out.partition("__IT__")

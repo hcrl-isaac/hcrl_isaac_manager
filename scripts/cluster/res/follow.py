@@ -445,19 +445,31 @@ def resume_cut(stage: Stage, rc: int, label: str, launch: Callable, holder: str)
     return rc
 
 
-def announce_end(stage: Stage, rc: int, label: str, holder: str) -> None:
-    """Tell the run's project it finished or ended early; a run stopped on purpose is no news."""
+def announce_end(stage: Stage, rc: int, label: str, holder: str, why: str = "") -> None:
+    """Tell the run's project it finished, ended early, or is no longer watched; a run stopped on purpose is no news.
+
+    A run whose runner still lives (a stall, or a watch that lost its log) is announced as unwatched, not ended.
+    """
     import notify
 
     if not holder:
         return
     d = shlex.quote(stage.dir)
-    ended = _probe(stage, f"[ -e {d}/stop ] && echo stop; cat {d}/status 2>/dev/null").split()
-    if "stop" in ended:
+    if stage.t.kind == "slurm":
+        gone = f"[ -e {d}/heartbeat ] && [ $(( $(date +%s) - $(stat -c %Y {d}/heartbeat) )) -gt 120 ]"
+    else:
+        gone = f'p=$(cat {d}/pid 2>/dev/null) && [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null'
+    out = _probe(stage, f"[ -e {d}/stop ] && echo stop; {gone} && echo gone; cat {d}/status 2>/dev/null").split()
+    if "stop" in out:
         return
-    kind = "finished" if rc == 0 or ended[-1:] == ["0"] else "ended"
-    why = None if kind == "finished" else (f"the run exited {ended[-1]}" if ended else "the watch lost it")
-    notify.milestone(kind, stage, holder, label, why=why, watch=VERDICTS.get(stage.dir), **notify.facts(stage))
+    status = next((x for x in out if x not in ("stop", "gone")), "")
+    if rc == 0 or status == "0":
+        kind, why = "finished", ""
+    elif status or "gone" in out:
+        kind, why = "ended", why or (f"the run exited {status}" if status else "its runner is gone")
+    else:
+        kind = "unwatched"
+    notify.milestone(kind, stage, holder, label, why=why or None, watch=VERDICTS.get(stage.dir), **notify.facts(stage))
 
 
 VERDICTS: dict[str, str] = {}  # stage dir -> the last line its watch printed (FINISHED, STALLED, DEAD, ...)
