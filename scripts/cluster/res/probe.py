@@ -19,6 +19,7 @@ HELD_MIB = 1024
 # Utilization at or above this with no visible process also means the card is in use, unless it has no memory in
 # use at all: any CUDA context holds some, so that reading is left over from a run that has ended.
 HELD_UTIL = 10
+RAY_GUARD = "gpu_guard.py"
 # On a `desktop` pool, the login user's own processes under this much memory are its desktop apps, not runs.
 DESKTOP_MIB = 2048
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
@@ -445,6 +446,8 @@ def probe_ray(pool: Pool) -> list[Report]:
         report.cards.extend(cards)
         by_ip.setdefault(str(node.get("ip", "")), []).extend(cards)
     for job in jobs:
+        if RAY_GUARD in str(job.get("entrypoint", "")):
+            continue  # the per-node GPU guard's own driver (scripts/ray/gpu_guard.py), not a job on a card
         if job.get("status") in ("RUNNING", "PENDING"):
             job_id = job.get("submission_id") or job.get("job_id")
             ep = short_cmd(job.get("entrypoint", "")) or job.get("entrypoint", "")[:60]
