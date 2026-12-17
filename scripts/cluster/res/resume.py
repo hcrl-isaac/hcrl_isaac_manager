@@ -24,6 +24,7 @@ from pathlib import Path
 import evaluate as ev
 import leases as ls
 import move
+import notify
 import res
 from probe import MASTER_OPTS, SSH_OPTS, label_profiles
 from sshslot import SSH
@@ -132,6 +133,11 @@ def adopt(on: str, stage_ids: list[str], holder: str, pools: list, job: str = ""
         if not card or not uuid or not cut:
             missing = "its hold (pass --job)" if card and uuid else "its card in run.sh"
             sys.exit(f"[resume] stage {name}: cannot tell {missing}")
+        if (got := move.progress(move.read_stage(stage, "log") or "")) and (
+            other := continued_by(login, stage.dir, got[0])
+        ):
+            _mark_resumed(stage.dir, other)
+            sys.exit(f"[resume] stage {name} was already continued: stage {other} loads its W&B run {got[0]}")
         with _locked() as table:
             if done := table["resumed"].get(stage.dir):
                 sys.exit(f"[resume] stage {name} was already resumed as {done}")
@@ -436,6 +442,32 @@ def chain_count(stage: ev.Stage) -> int:
     return int(raw.strip()) if raw and raw.strip().isdigit() else 0
 
 
+def continued_by(t: ev.Target, stage_dir: str, url: str) -> str:
+    """Another stage on ``t``'s cluster whose recorded launch loads ``url``'s W&B run, or "".
+
+    A run resumed by hand (or by a watch on another machine) is not in this machine's resume table; its stage is.
+    """
+    rid = re.search(r"/runs/(\w+)", url)
+    if not rid:
+        return ""
+    q = shlex.quote
+    root = f"{t.scratch}/res-eval"
+    out = _login(t, f"for f in $(grep -l -F -- {q('/runs/' + rid[1])} {q(root)}/*/pls_argv.json 2>/dev/null);"
+                    ' do echo "== $f"; cat "$f"; echo; done; true')  # fmt: skip
+    for block in out.split("== ")[1:]:
+        path, _, raw = block.partition("\n")
+        d = path.strip().rsplit("/", 1)[0]
+        try:
+            argv = json.loads(raw.strip() or "[]")
+        except ValueError:
+            continue
+        loads = [b for a, b in itertools.pairwise(argv) if a == "--load_run"]
+        loads += [a.split("=", 1)[1] for a in argv if a.startswith("--load_run=")]
+        if d != stage_dir and any(re.search(rf"/runs/{rid[1]}/?$", x) for x in loads):
+            return d
+    return ""
+
+
 def after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
     """Resume ``stage``'s run if its hold's end cut it; returns the resumed run's stage, else None (said why)."""
     try:
@@ -450,21 +482,30 @@ def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
     why = verdict(files, rec.get("state", ""))
     if why != "cut":
         print(f"[resume] {label}: not resumed: {why}", file=sys.stderr)
+        _announce_end(stage, holder, label, why)
         return None
     done = chain_count(stage)
     if done >= MAX_RESUMES:
         print(f"[resume] {label}: not resumed: already resumed {done} times", file=sys.stderr)
         event(kind="resume_refused", label=label, holder=holder, why=f"{done} resumes")
+        _failed(stage, holder, label, f"already resumed {done} times (at most {MAX_RESUMES})", rec)
         return None
     opts, script, args = move.split_launch(json.loads(files["pls_argv.json"] or "[]"))
     state = move.progress(move.read_stage(stage, "log") or "")
     if state is None:
         print(f"[resume] {label}: not resumed: the run logged no W&B run and iteration to resume from", file=sys.stderr)
+        _failed(stage, holder, label, "its log names no W&B run and iteration to resume from", rec)
         return None
     url, _, total = state
+    if other := continued_by(stage.t, stage.dir, url):
+        print(f"[resume] {label}: not resumed: stage {other} already loads {url}", file=sys.stderr)
+        event(kind="resume_refused", label=label, holder=holder, why=f"continued by {other}", url=url)
+        _mark_resumed(stage.dir, other)
+        return None
     have = move.wandb_checkpoints(url)
     if not have:
         print(f"[resume] {label}: not resumed: no checkpoint on {url} yet", file=sys.stderr)
+        _failed(stage, holder, label, f"no checkpoint on {url} yet", rec)
         return None
     ckpt = max(have)
     print(f"[resume] {label}: hold {stage.t.job} ended {rec['state']} at checkpoint {ckpt}/{total}", file=sys.stderr)
@@ -472,7 +513,24 @@ def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
     if taken := claim(stage, holder):
         print(f"[resume] {label}: not resumed here: {taken}", file=sys.stderr)
         return None
+    notify.milestone("cut", stage, holder, label, hold_end=rec.get("state"), checkpoint=f"{ckpt}/{total}", wandb=url)
     return _resume(stage, holder, label, rec, done, (opts, script, args), state, ckpt)
+
+
+def _announce_end(stage: ev.Stage, holder: str, label: str, why: str) -> None:
+    """Announce a run the watch saw end that no resume picks up: finished, or ended early (a stop is no news)."""
+    if why == "stopped on purpose":
+        return
+    import follow
+
+    seen = notify.facts(stage)
+    kind = "finished" if why == "finished" else "ended"
+    notify.milestone(kind, stage, holder, label, why=None if kind == "finished" else why,
+                     watch=follow.VERDICTS.get(stage.dir), **seen)  # fmt: skip
+
+
+def _failed(stage: ev.Stage, holder: str, label: str, why: str, rec: dict[str, str], **more: object) -> None:
+    notify.milestone("resume_failed", stage, holder, label, why=why, hold_end=rec.get("state"), **more)
 
 
 def _resume(
@@ -524,6 +582,7 @@ def _resume(
         _leave_pending(stage, new_job)
         event(kind="resume_failed", label=label, holder=holder, cut_job=stage.t.job, new_job=new_job, why=str(e))
         print(f"{e}; `pls run --watch --holder {holder}` on the run queues a fresh one", file=sys.stderr)
+        _failed(stage, holder, label, str(e), rec, replacement_hold=new_job)
         return None
     # a hold can queue for hours: a run stopped meanwhile (`pls run --stop`) stays stopped
     if move.read_stage(stage, "stop") is not None:
@@ -537,6 +596,8 @@ def _resume(
     if new is None and not _resumed(stage.dir):  # never relaunched: the next `pls run --watch` tries again
         _leave_pending(stage, new_job)
         print(f"[resume] {label}: left for `pls run --watch --holder {holder}` to resume", file=sys.stderr)
+        _failed(stage, holder, label, f"the relaunch on {on} failed; `pls run --watch --holder {holder}` retries it",
+                rec, replacement_hold=new_job)  # fmt: skip
     return new
 
 
@@ -609,13 +670,18 @@ def _relaunch(
     new = ev.Stage(ev.make_target(*_card(found[-1], holder)))
     new.dir = found[-1]
     _mark_resumed(stage.dir, new.dir)  # relaunched, confirmed or not: no other watch relaunches it again
-    _write(new, "resumes", str(done + 1))
+    # its milestones go where the cut run's went
+    _write(new, {"resumes": str(done + 1), notify.PROJECT_FILE: notify.owner(stage, holder)})
     verdict_new = move.confirm(new, ckpt, time.monotonic() + VERIFY_S)
     moved = move.progress(move.read_stage(new, "log") or "")
     new_url = moved[0] if moved else ""
     event(kind="resumed" if verdict_new == "ok" else "resume_unconfirmed", label=label, holder=holder,
           cut_job=stage.t.job, cut_state=rec["state"], new_job=new_job, card=on, ckpt=ckpt, url=new_url,
           stage=new.dir)  # fmt: skip
+    notify.milestone("resumed" if verdict_new == "ok" else "resume_unconfirmed", stage, holder, label,
+                     why=None if verdict_new == "ok" else verdict_new, cut=f"hold {stage.t.job} {rec['state']}",
+                     checkpoint=ckpt, wandb_before=url, wandb=new_url, new_hold=new_job, new_card=on,
+                     new_stage=new.dir, resumes=done + 1)  # fmt: skip
     if verdict_new.startswith("restarted"):  # a fresh run under the resumed name: stop it rather than let it train
         stopped = ev.cmd_stop_stage(stage.t.pool, new.dir, holder, res.load_pools()) == 0
         print(f"[resume] {label}: NOT resumed: the relaunch on card {on} {verdict_new}; "
@@ -649,8 +715,9 @@ def _card(stage_dir: str, holder: str) -> tuple:
     return ev._lease_card(move.recording_lease(stage_dir), holder, res.load_pools())
 
 
-def _write(stage: ev.Stage, rel: str, text: str) -> None:
-    move.follow._probe(stage, f"echo {shlex.quote(text)} > {shlex.quote(stage.dir)}/{rel}")
+def _write(stage: ev.Stage, files: dict[str, str]) -> None:
+    q = shlex.quote
+    move.follow._probe(stage, "; ".join(f"echo {q(text)} > {q(stage.dir)}/{rel}" for rel, text in files.items()))
 
 
 def print_events(follow: bool = False, sleep: Callable = time.sleep) -> None:

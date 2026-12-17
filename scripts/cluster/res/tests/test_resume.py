@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evaluate as ev
 import follow
+import notify
 import resume
 from inventory import Pool
 from probe import Card, Report
@@ -77,6 +78,18 @@ class StateTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.d = d
+        self.announced: list[tuple[str, str]] = []
+        self.continued = ""  # the stage a test says already continues the cut run
+        for obj, name, new in (
+            (notify, "SENT", d / "announced.json"),
+            (notify, "send", lambda project, body: self.announced.append((project, body)) or True),
+            (notify, "owner", lambda st, holder: holder),
+            (notify, "facts", lambda st: {}),
+            (resume, "continued_by", lambda t, d, url: self.continued),
+        ):
+            p = mock.patch.object(obj, name, new)
+            p.start()
+            self.addCleanup(p.stop)
 
     def events(self) -> list[dict]:
         return [json.loads(x) for x in (self.d / "events.jsonl").read_text().splitlines()]
@@ -249,7 +262,9 @@ class AfterCutTest(StateTest):
             mock.patch.object(resume.move, "confirm", lambda st, past, deadline: confirm),
             mock.patch.object(resume, "_card", lambda stage_dir, holder: (POOL, "c102-007", 2, "105901", "GPU-z")),
             mock.patch.object(resume.ev, "make_target", lambda *a: _stage(job="105901").t),
-            mock.patch.object(resume, "_write", lambda st, rel, text: written.append((rel, text))),
+            mock.patch.object(
+                resume, "_write", lambda st, files: written.extend(f for f in files.items() if f[0] == "resumes")
+            ),
             mock.patch.object(resume.move, "arm_moved_recorder", lambda st, *a: self.armed.append(st.dir)),
             mock.patch.object(resume.res, "load_pools", lambda: [POOL]),
             mock.patch.object(resume.subprocess, "run", run),
@@ -311,6 +326,50 @@ class AfterCutTest(StateTest):
             again = resume.move.as_it_ran(once, _stage())
         self.assertEqual(once, ["--holder", "S", "--keep-cluster-data", "--known-differs", "motion_datasets/a.pt"])
         self.assertEqual(again, once, "a second resume does not pile the options up")
+
+    def test_a_run_resumed_by_hand_elsewhere_is_not_resumed_again(self) -> None:
+        self.continued = "/w/artifacts/res-eval/hand"  # its launch --load_run's the cut run's W&B run
+        new, launched = self.run_cut()
+        self.assertEqual((new, launched), (None, []), "no second relaunch of the same lineage")
+        with resume._locked() as table:
+            self.assertEqual(table["resumed"][_stage().dir], "/w/artifacts/res-eval/hand", "no later watch tries")
+        self.assertEqual(self.events()[-1]["kind"], "resume_refused")
+
+    def test_a_cut_and_its_resume_are_announced_once_to_the_runs_project(self) -> None:
+        self.run_cut()
+        kinds = [body.splitlines()[0] for _, body in self.announced]
+        self.assertEqual(
+            kinds, ["[run] lease/abc (Kick) was cut by its hold's end", "[run] lease/abc (Kick) was resumed"]
+        )
+        self.assertEqual({p for p, _ in self.announced}, {"Kick"})
+        resumed = self.announced[1][1]
+        for want in ("checkpoint: 1400", "new_hold: 105901", "wandb_before: https://wandb.ai/e/p/runs/abc",
+                     "new_stage: /w/new", "wandb: https://wandb.ai/e/p/runs/xyz"):  # fmt: skip
+            self.assertIn(want, resumed)
+        resume.notify.milestone("resumed", _stage(), "Kick", "lease/abc")
+        self.assertEqual(len(self.announced), 2, "a second watch on the same stage stays quiet")
+
+    def test_a_run_that_cannot_resume_is_announced_as_not_resumed(self) -> None:
+        self.run_cut(resumes="3")
+        [(_, body)] = self.announced
+        self.assertIn("was NOT resumed", body)
+        self.assertIn("already resumed 3 times", body)
+
+    def test_a_run_that_crashed_on_a_live_hold_is_announced_and_a_stopped_one_is_not(self) -> None:
+        with mock.patch.object(resume, "hold_end", lambda t: {"state": "RUNNING"}), mock.patch.object(
+            resume.move, "read_stage", lambda st, rel: {"status": "1"}.get(rel)
+        ), mock.patch("sys.stderr"):  # fmt: skip
+            self.assertIsNone(resume.after_cut(_stage(), "Kick", "lease/abc"))
+        [(_, body)] = self.announced
+        self.assertIn("ended before its target", body)
+        self.assertIn("why: not cut (hold RUNNING)", body)
+        st = _stage()
+        st.dir = "/w/artifacts/res-eval/other"
+        with mock.patch.object(resume, "hold_end", lambda t: {"state": "TIMEOUT"}), mock.patch.object(
+            resume.move, "read_stage", lambda st, rel: {"stop": ""}.get(rel)
+        ), mock.patch("sys.stderr"):  # fmt: skip
+            resume.after_cut(st, "Kick", "lease/abc")
+        self.assertEqual(len(self.announced), 1, "a pls run --stop is no news")
 
     def test_a_decided_stage_leaves_the_pending_table(self) -> None:
         with resume._locked() as table:  # a released lease's run: no watch has claimed it
@@ -460,6 +519,16 @@ class AdoptTest(StateTest):
             row = table["pending"][st.dir]
         self.assertEqual((row["holder"], row["job"], row["pid"]), ("Kick", "100", 0), "unclaimed, for this watch")
         self.assertEqual(resume.claim(st, "Kick"), "")
+
+    def test_a_run_another_stage_already_continues_is_refused(self) -> None:
+        self.continued = "/w/artifacts/res-eval/hand"
+        got = ("https://wandb.ai/e/p/runs/abc", 3414, 4000)
+        with mock.patch.object(resume.move, "progress", lambda log: got), self.assertRaises(SystemExit) as e:
+            self.adopt()
+        self.assertIn("already continued", str(e.exception))
+        with resume._locked() as table:
+            self.assertEqual(table["pending"], {})
+            self.assertEqual(table["resumed"]["/w/artifacts/res-eval/abc"], "/w/artifacts/res-eval/hand")
 
     def test_another_holders_or_a_leased_or_an_unplaceable_run_is_refused(self) -> None:
         for kw, why in (({"argv": ["--holder", "Other", "x"]}, "no recorded launch by Kick"),
@@ -679,7 +748,78 @@ class ClaimTest(StateTest):
             self.assertEqual(table["pending"]["/w/artifacts/res-eval/abc"]["pid"], 1, "its claim stays the other's")
 
 
+class ContinuedByTest(unittest.TestCase):
+    def test_a_stage_whose_launch_loads_the_cut_runs_w_and_b_run_continues_it(self) -> None:
+        hand = json.dumps(["--holder", "S", "train.py", "--", "--load_run", "https://wandb.ai/e/p/runs/abc"])
+        own = json.dumps(["--holder", "S", "train.py", "--", "--load_run", "https://wandb.ai/e/p/runs/old"])
+        other = json.dumps(["--holder", "S", "train.py", "--", "--run_name", "runs/abcd"])
+        out = (f"== /w/artifacts/res-eval/abc/pls_argv.json\n{own}\n== /w/artifacts/res-eval/zz/pls_argv.json\n"
+               f"{other}\n== /w/artifacts/res-eval/hand/pls_argv.json\n{hand}\n")  # fmt: skip
+        with mock.patch.object(resume, "_login", lambda t, cmd: out):
+            got = resume.continued_by(_stage().t, "/w/artifacts/res-eval/abc", "https://x.ai/e/p/runs/abc")
+        self.assertEqual(got, "/w/artifacts/res-eval/hand")
+        with mock.patch.object(resume, "_login", lambda t, cmd: out.split("== /w/artifacts/res-eval/hand")[0]):
+            self.assertEqual(resume.continued_by(_stage().t, "/w/artifacts/res-eval/abc", "https://x/e/p/runs/abc"), "")
+
+
+class NotifyTest(unittest.TestCase):
+    def test_facts_read_the_runs_w_and_b_run_last_iteration_and_failure_lines(self) -> None:
+        out = "https://wandb.ai/e/p/runs/abc\n__IT__\nLearning iteration 3414/4000\n__ERR__\nTraceback\nValueError: x\n"
+        with mock.patch.object(follow, "_probe", lambda st, cmd: out):
+            got = notify.facts(_stage())
+        self.assertEqual(got, {"wandb": "https://wandb.ai/e/p/runs/abc", "iteration": "3414/4000",
+                               "log": "Traceback | ValueError: x"})  # fmt: skip
+        self.assertEqual(
+            notify.text("ended", "l", "Kick", {"why": "x", "job": None}),
+            "[run] l (Kick) ended before its target\nwhy: x",
+        )
+
+    def test_the_owner_is_the_stages_project_then_pls_project_then_the_holders_project_part(self) -> None:
+        with mock.patch.object(resume.move, "read_stage", lambda st, rel: "SSTI\n"):
+            self.assertEqual(notify.owner(_stage(), "Kick/t1"), "SSTI")
+        with mock.patch.object(resume.move, "read_stage", lambda st, rel: None):
+            with mock.patch.dict(os.environ, {"PLS_PROJECT": "chan_01abc"}):
+                self.assertEqual(notify.owner(_stage(), "Kick/t1"), "chan_01abc")
+            with mock.patch.dict(os.environ, {"PLS_PROJECT": ""}):
+                self.assertEqual(notify.owner(_stage(), "Skill blending/arm A"), "Skill blending")
+
+
 class WatchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.announced: list[tuple[str, str]] = []
+        self.ended = ""  # what the stage's stop and status probe prints
+        for obj, name, new in (
+            (notify, "SENT", Path(tmp.name) / "announced.json"),
+            (notify, "send", lambda project, body: self.announced.append((project, body)) or True),
+            (notify, "owner", lambda st, holder: holder),
+            (notify, "facts", lambda st: {"wandb": "https://wandb.ai/e/p/runs/xyz", "iteration": "1999/2000"}),
+            (follow, "_probe", lambda st, cmd: self.ended),
+        ):
+            p = mock.patch.object(obj, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_finished_run_is_announced_once_and_a_stopped_one_never(self) -> None:
+        with mock.patch.object(follow, "_watch_once", lambda *a: 0), mock.patch("sys.stderr"):
+            follow.watch(_stage(), "e/p/xyz", 2000, "lbl", holder="Kick")
+            follow.watch(_stage(), "e/p/xyz", 2000, "lbl", holder="Kick")
+        [(project, body)] = self.announced
+        self.assertEqual(project, "Kick")
+        self.assertIn("[run] lbl (Kick) finished", body)
+        self.assertIn("wandb: https://wandb.ai/e/p/runs/xyz", body)
+        self.ended = "stop"
+        st = ev.Stage(ev.Target("box", "ssh", "h", 0, "u@h", "/w", "/w"))
+        st.dir = "/w/res-eval/s"
+        with mock.patch.object(follow, "_watch_once", lambda *a: 1), mock.patch("sys.stderr"):
+            follow.watch(st, "e/p/xyz", 2000, "lbl", holder="Kick")
+        self.assertEqual(len(self.announced), 1)
+        self.ended = "1"
+        with mock.patch.object(follow, "_watch_once", lambda *a: 1), mock.patch("sys.stderr"):
+            follow.watch(st, "e/p/xyz", 2000, "lbl", holder="Kick")
+        self.assertIn("why: the run exited 1", self.announced[-1][1])
+
     def test_a_cut_slurm_run_is_watched_on_after_its_resume(self) -> None:
         old, new = _stage(), _stage(job="105901")
         new.dir = "/w/new"
