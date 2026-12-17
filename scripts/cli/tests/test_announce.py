@@ -116,6 +116,13 @@ class TestAddressing(Base):
         self.assertEqual(an.learn_identity("no project here"), (None, None))
 
 
+class TestOwnProject(Base):
+    def test_an_item_a_project_sends_itself_reaches_it_and_its_broadcasts_do_not(self) -> None:
+        b = board(item("a1", [INFRA]), item("a2", [an.ALL]), item("a3", [WMFB]))
+        self.assertEqual([it["id"] for it in an.for_project(b, INFRA)], ["a1"], "a run's watch announces to its owner")
+        self.assertEqual([it["id"] for it in an.for_project(b, WMFB)], ["a2", "a3"])
+
+
 class TestSend(Base):
     def send(self, *argv: str) -> tuple[dict, str]:
         args = an.parser().parse_args(list(argv))

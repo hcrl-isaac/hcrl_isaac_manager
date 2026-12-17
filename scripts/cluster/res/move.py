@@ -22,6 +22,7 @@ from typing import Any
 import evaluate as ev
 import follow
 import leases as ls
+import notify
 import physics_guard
 from inventory import MANAGER_DIR, Pool
 
@@ -413,6 +414,8 @@ def cmd_move(
         unpin(made)
     if new is None:
         return 1
+    q = shlex.quote  # its milestones go where the moved run's went
+    follow._probe(new, f"echo {q(notify.owner(stage, holder))} > {q(new.dir)}/{notify.PROJECT_FILE}")
     moved = progress(read_stage(new, "log") or "")
     if not watch or moved is None:
         return 0

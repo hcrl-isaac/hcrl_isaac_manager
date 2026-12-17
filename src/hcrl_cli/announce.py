@@ -373,7 +373,7 @@ def live(item: dict, at: dt.datetime | None = None) -> bool:
 
 
 def for_project(board: dict, pid: str | None) -> list[dict]:
-    """Live items addressed to a project or to everyone, oldest first, never the project's own.
+    """Live items addressed to a project or to everyone, oldest first, never the project's own unless sent to itself.
 
     Args:
         board: As load_board returns it.
@@ -385,7 +385,9 @@ def for_project(board: dict, pid: str | None) -> list[dict]:
     out = [
         it
         for it in board["items"].values()
-        if live(it) and it["from"] != pid and (ALL in it["to"] or (pid is not None and pid in it["to"]))
+        if live(it)
+        and (ALL in it["to"] or (pid is not None and pid in it["to"]))
+        and (it["from"] != pid or pid in it["to"])  # a run's watch announces to its own project
     ]
     return sorted(out, key=lambda it: it["created"])
 

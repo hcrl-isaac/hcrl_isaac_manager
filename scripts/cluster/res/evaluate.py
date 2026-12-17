@@ -35,6 +35,7 @@ from types import ModuleType
 import checkpoints as ck
 import follow
 import leases as ls
+import notify
 import physics_guard
 from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
 from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state, label_profiles
@@ -2669,6 +2670,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         stage.write(json.dumps({"pls_refs": {"value": pls_refs}}) + "\n", "wandb_config.yaml", mode=0o644)
         if raw := getattr(args, "raw_argv", None):  # the launch, as `pls run --move` relaunches it
             stage.write(json.dumps(raw) + "\n", "pls_argv.json", mode=0o644)
+        if args.detach:  # where its watches announce its milestones
+            notify.write_owner(stage, getattr(args, "project", ""))
         if wants_async_recorder(args, script, run_args):  # until one is confirmed, `pls run --watch` arms it
             stage.write("pending\n", follow.RECORDER_FILE, mode=0o644)
         # snapshots are read-only, runs may be concurrent and a stage is removed after a success, so relative outputs
@@ -2869,6 +2872,12 @@ def parser() -> argparse.ArgumentParser:
         help="when the card (or every --any match) is taken, wait for one to free (optionally at most this long)",
     )
     ev.add_argument("--note", default="", help="lease note")
+    ev.add_argument(
+        "--project",
+        default=os.environ.get("PLS_PROJECT", ""),
+        help="--detach: the claude.ai project its watches announce milestones to (default: PLS_PROJECT, else the"
+        " holder's project part)",
+    )
     ev.add_argument(
         "--tree",
         metavar="NAME",

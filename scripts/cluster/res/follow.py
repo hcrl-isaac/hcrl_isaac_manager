@@ -416,20 +416,24 @@ def _control_path(ssh_opts: list[str]) -> str:
     return next((o.split("=", 1)[1] for o in ssh_opts if o.startswith("ControlPath=")), "")
 
 
-def watch(stage: Stage, run: str, target: int, label: str, launch: Callable = subprocess.run, holder: str = "") -> int:
+def watch(stage: Stage, run: str, target: int, label: str, launch: Callable | None = None, holder: str = "") -> int:
     """Watch the run's log to its end with watch_run.sh and return its exit status (0 only once it finished).
 
     A SLURM run its hold's end cut short (walltime, node failure) is resumed on a replacement hold and watched on.
     """
+    launch = launch or run_teed
     return resume_cut(stage, _watch_once(stage, run, target, label, launch), label, launch, holder)
 
 
 def resume_cut(stage: Stage, rc: int, label: str, launch: Callable, holder: str) -> int:
-    """Resume a SLURM run that ended with ``rc`` if its hold's end cut it, and watch the resumed run on."""
+    """Resume a SLURM run that ended with ``rc`` if its hold's end cut it, and watch the resumed run on.
+
+    Its project hears of the end (finished, cut, resumed, ended early) through :mod:`notify`.
+    """
     while rc != 0 and holder and stage.t.kind == "slurm":
         import resume
 
-        new = resume.after_cut(stage, holder, label)
+        new = resume.after_cut(stage, holder, label)  # it announces what it decided
         if new is None:
             return rc
         got = started(new)
@@ -437,7 +441,49 @@ def resume_cut(stage: Stage, rc: int, label: str, launch: Callable, holder: str)
             return rc
         stage, (run, target) = new, got
         rc = _watch_once(stage, run, target, label, launch)
+    announce_end(stage, rc, label, holder)
     return rc
+
+
+def announce_end(stage: Stage, rc: int, label: str, holder: str, why: str = "") -> None:
+    """Tell the run's project it finished, ended early, or is no longer watched; a run stopped on purpose is no news.
+
+    A run whose runner still lives (a stall, or a watch that lost its log) is announced as unwatched, not ended.
+    """
+    import notify
+
+    if not holder:
+        return
+    d = shlex.quote(stage.dir)
+    if stage.t.kind == "slurm":
+        gone = f"[ -e {d}/heartbeat ] && [ $(( $(date +%s) - $(stat -c %Y {d}/heartbeat) )) -gt 120 ]"
+    else:
+        gone = f'p=$(cat {d}/pid 2>/dev/null) && [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null'
+    out = _probe(stage, f"[ -e {d}/stop ] && echo stop; {gone} && echo gone; cat {d}/status 2>/dev/null").split()
+    if "stop" in out:
+        return
+    status = next((x for x in out if x not in ("stop", "gone")), "")
+    if rc == 0 or status == "0":
+        kind, why = "finished", ""
+    elif status or "gone" in out:
+        kind, why = "ended", why or (f"the run exited {status}" if status else "its runner is gone")
+    else:
+        kind = "unwatched"
+    notify.milestone(kind, stage, holder, label, why=why or None, watch=VERDICTS.get(stage.dir), **notify.facts(stage))
+
+
+VERDICTS: dict[str, str] = {}  # stage dir -> the last line its watch printed (FINISHED, STALLED, DEAD, ...)
+
+
+def run_teed(cmd: list[str], env: dict) -> subprocess.CompletedProcess:
+    """Run ``cmd`` with its output passed through, keeping its last line as the ``stdout`` of the result."""
+    last = ""
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
+        for line in p.stdout or ():
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            last = line.strip() or last
+    return subprocess.CompletedProcess(cmd, p.returncode, stdout=last)
 
 
 def _watch_once(stage: Stage, run: str, target: int, label: str, launch: Callable) -> int:
@@ -457,7 +503,10 @@ def _watch_once(stage: Stage, run: str, target: int, label: str, launch: Callabl
 
     threading.Thread(target=say_gave_up, daemon=True).start()
     try:
-        rc = launch(cmd, env=env).returncode
+        done = launch(cmd, env=env)
+        rc = done.returncode
+        if isinstance(getattr(done, "stdout", None), str):
+            VERDICTS[stage.dir] = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
     finally:
         ended.set()
     if note := recorder_note(run):
@@ -498,7 +547,7 @@ def detached_stages(leases: list, holder: str, only: list[str]) -> list[tuple[st
 
 def rewatch(
     stages: list[tuple[str, Stage]],
-    launch: Callable = subprocess.run,
+    launch: Callable | None = None,
     arm: Callable | None = None,
     holder: str = "",
 ) -> int:
@@ -514,6 +563,7 @@ def rewatch(
         0 once every run finished; otherwise the worst watch's exit status.
     """
     codes: dict[str, int] = {}
+    launch = launch or run_teed
 
     def one(lease_id: str, stage: Stage, delay: float) -> None:
         time.sleep(delay)
