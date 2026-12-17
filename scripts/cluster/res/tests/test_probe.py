@@ -422,6 +422,9 @@ class PartialReportTest(unittest.TestCase):
         self.assertEqual(self.ray(nodes, [done]).cards[0].state, "free")
         elsewhere = dict(running, driver_info={"node_ip_address": "10.0.0.9"})
         self.assertEqual(self.ray(nodes, [elsewhere]).cards[0].state, "free")
+        guard = dict(running, entrypoint="/opt/isaaclab-venv/bin/python /home/ray_guard/gpu_guard.py")
+        rep = self.ray(nodes, [guard])
+        self.assertEqual((rep.cards[0].state, rep.notes), ("free", []))
 
     def test_non_alive_ray_node_marks_the_report_partial(self) -> None:
         nodes = {"data": {"summary": [{"hostname": "n1", "raylet": {"state": "DEAD"}, "gpus": []}]}}
