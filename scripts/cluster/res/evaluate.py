@@ -828,6 +828,7 @@ def runner_script(
     refs: str = "",
     limit: float = 0,
     stall: float = 0,
+    shutdown: bool = True,
 ) -> str:
     """The bash that runs on the target: a stage log, isolated caches, the given PYTHONPATH, the script's status.
 
@@ -846,6 +847,7 @@ def runner_script(
         limit: Seconds after which the runner itself stops the run's process group (0 = no limit), so the limit
             holds with no session watching.
         stall: Seconds the run's log may go unwritten before the runner stops it (0 = no check).
+        shutdown: Stop the run as finished when it hangs in Kit's shutdown (see ``SIM_CLEARED``).
 
     Returns:
         The run.sh text.
@@ -875,8 +877,8 @@ def runner_script(
 set -u
 # the run's exit code once it ends, as the SLURM runner leaves it: what a detached run's watch ends on; a stop
 # (time limit, stall, --stop) signals the group, and its signal's code is what EXIT then records
-# a run ended in a hung shutdown records the code its watcher judged (0, or 1 after a traceback)
-trap 'rc=$?; [ -f {q(stage + "/finished")} ] && rc=$(cat {q(stage + "/finished")}); echo $rc > {q(stage + "/status")}; exit $rc' EXIT
+# a run its watcher stopped in a hung shutdown records the code the watcher judged (0, or 1 after a traceback)
+trap 'rc=$?; [ $rc -ge 128 ] && [ -s {q(stage + "/finished")} ] && rc=$(cat {q(stage + "/finished")}); echo $rc > {q(stage + "/status")}; exit $rc' EXIT
 trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT
 exec > >(tee -a {q(stage + "/log")}) 2>&1
 cd {q(t.workspace)} || {{ echo "[res] no workspace {t.workspace} on {t.host}"; exit 97; }}
@@ -900,7 +902,7 @@ cat {q(stage + "/MANIFEST")}
 echo "[res] {where} python=$py env: {" ".join(env_names) or "-"}"
 mkdir -p {q(cwd or t.workspace)} && cd {q(cwd or t.workspace)} || exit 97
 {f"cp {q(refs)} config-defaults.yaml" if refs else ""}
-{_limit_lines(stage, limit, stall)}
+{_limit_lines(stage, limit, stall, shutdown)}
 {launch}
 """
 
@@ -925,7 +927,8 @@ while kill -0 "$p" 2>/dev/null; do
     fi
     if [ -z "$why" ] && [ "$quiet" -gt 0 ] && tail -n 20 "$log" | grep -qF "$9"; then
         if [ "$idle" -ge "$quiet" ]; then
-            if grep -qF "${10}" "$log"; then echo 1; else echo 0; fi > "$stage/finished"
+            if grep -qF "${10}" "$log"; then echo 1; else echo 0; fi > "$stage/finished.tmp"
+            mv -f "$stage/finished.tmp" "$stage/finished"
             why="finished but is still shutting down ${idle}s after \"$9\""
         fi
         [ $((quiet - idle)) -lt "$nap" ] && nap=$((quiet - idle))
@@ -978,9 +981,9 @@ done
 case "$o" in -1|[0-9]*) [ "$o" = {t.gpu} ] || {{ echo "[res] {t.where} is not cuda:{t.gpu} after {ORDINAL_WAIT_S} s: not starting on another card"; exit 97; }};; esac"""  # fmt: skip
 
 
-def _limit_lines(stage: str, limit: float, stall: float = 0) -> str:
+def _limit_lines(stage: str, limit: float, stall: float = 0, shutdown: bool = True) -> str:
     """run.sh line starting the watcher that stops the run after ``limit`` seconds, ``stall`` seconds without output
-    to its log (0 = none), or ``SHUTDOWN_S`` silent after ``SIM_CLEARED`` (see LIMIT_WATCH)."""
+    to its log (0 = none), or, with ``shutdown``, ``SHUTDOWN_S`` silent after ``SIM_CLEARED`` (see LIMIT_WATCH)."""
     q = shlex.quote
 
     def shown(s: float) -> str:
@@ -989,7 +992,7 @@ def _limit_lines(stage: str, limit: float, stall: float = 0) -> str:
     secs = max(1, round(limit)) if limit else 0
     log = stage + "/log"
     args = f"{secs} {shown(limit)} {max(1, round(stall)) if stall else 0} {q(log)} {shown(stall)}"
-    args += f" {SHUTDOWN_S} {q(stage)} {q(SIM_CLEARED)} {q(TRACEBACK)}"
+    args += f" {SHUTDOWN_S if shutdown else 0} {q(stage)} {q(SIM_CLEARED)} {q(TRACEBACK)}"
     return f"setsid bash -c {q(LIMIT_WATCH)} limit $$ {args} >> {q(log)} 2>&1 < /dev/null &"
 
 
@@ -1236,6 +1239,7 @@ def slurm_runner_script(
     command: bool = False,
     refs: str = "",
     pythonpath: Sequence[str] = (),
+    shutdown: bool = True,
 ) -> str:
     """The bash that runs inside the container on a SLURM node: pin by UUID, run, stop on request, record status.
 
@@ -1250,6 +1254,7 @@ def slurm_runner_script(
         pythonpath: Container paths appended to the container's PYTHONPATH (``--with`` repos).
         refs: The stage's W&B config file, copied into ``cwd`` as the ``config-defaults.yaml`` that ``wandb.init``
             loads.
+        shutdown: Stop the run as finished when it hangs in Kit's shutdown (see ``SIM_CLEARED``).
 
     Returns:
         The run.sh text. The container hides its processes from the node, so ``<stage>/heartbeat`` shows the run
@@ -1338,7 +1343,7 @@ finished=""
 while kill -0 "$child" 2>/dev/null; do
     touch {s["heartbeat"]}
     if [ -e {s["stop"]} ]; then echo "[res] stop requested"; stop_child; break; fi
-    if tail -n 20 {s["log"]} | grep -qF {q(SIM_CLEARED)} \
+    if {"true" if shutdown else "false"} && tail -n 20 {s["log"]} | grep -qF {q(SIM_CLEARED)} \
         && [ $(( $(date +%s) - $(stat -c %Y {s["log"]}) )) -ge {SHUTDOWN_S} ]; then
         echo "[res] the run finished but is still shutting down {SHUTDOWN_S}s after {q(SIM_CLEARED)}: stopping it"
         finished=1; stop_child; break
@@ -1715,7 +1720,7 @@ class Stage:
             Path(f"{self.dir}/pid").write_text(str(self.proc.pid))
         else:
             args = " ".join(q(a) for a in argv)
-            remote = f"cd {q(self.dir)} && {{ setsid bash run.sh {args} < /dev/null & echo $! > pid; wait $!; }}"
+            remote = f"cd {q(self.dir)} && {{ setsid bash run.sh {args} < /dev/null & echo $! > pid; wait $!; rc=$?; [ $rc -ge 128 ] && [ -s finished ] && rc=$(cat finished); exit $rc; }}"
             self.proc = subprocess.Popen(
                 [SSH, *SSH_OPTS, self.t.ssh, remote],
                 stdout=subprocess.PIPE,
@@ -1915,6 +1920,9 @@ def run(stage: Stage, argv: list[str], timeout: float, stall: float, lease: tupl
             print(f"[res] {why}; killed the run ({state})", file=sys.stderr)
             return TIMED_OUT
     rc = proc.wait()
+    finished = Path(stage.dir, "finished")
+    if stage.t.kind == "local" and (rc < 0 or rc >= 128) and finished.is_file() and finished.read_text().strip():
+        rc = int(finished.read_text())  # its watcher killed a hung shutdown, before the runner could record this
     stage.dead = stage.t.kind == "local" or rc != 255  # ssh exits 255 when the connection, not the run, ended
     if rc == 0 and saw_traceback:
         print("[res] the script exited 0 but printed a Python traceback; reporting failure", file=sys.stderr)
@@ -2664,7 +2672,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             check_free_disk(t, pool)
         if t.kind == "ssh" and args.root:
             args.root = resolve_root(t, args.root)
-        elif t.kind == "ssh" and not args.venv:
+        elif t.kind == "ssh" and not (args.venv or args.cmd or args.cpus):
             refuse_isaac_lab_2(t, pool)
         shared = {}
         if t.kind == "slurm" and not args.tree:
@@ -2752,6 +2760,8 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         lines = [f"{k}={shlex.quote(v)}" for k, v in {**wandb_env(), **env, **paths}.items()]
         stage.write("\n".join(lines) + "\n", "env")
         names = sorted({**env, **paths})
+        # a train run's W&B finish can upload silently after its env closes; its watch judges how it ended
+        trains = not args.cmd and os.path.basename(script) == "train.py"
         if t.kind == "slurm":
             if args.venv:
                 sys.exit("[res] --venv runs on box cards only; a SLURM run uses the cluster's container")
@@ -2768,6 +2778,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 command=args.cmd,
                 refs=refs_file,
                 pythonpath=with_paths,
+                shutdown=not trains,
             )
         else:
             venv = tool_venv(args.venv, code, t.scratch) if args.venv else None
@@ -2786,6 +2797,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 limit=args.timeout + (0 if args.detach or not args.timeout else LIMIT_GRACE_S),
                 # no session watches a detached run's output, so its runner does, when a --stall was given
                 stall=(args.stall or 0) if args.detach else 0,
+                shutdown=not trains,
             )
         stage.write(runner, "run.sh", mode=0o700)
         staging.stop()

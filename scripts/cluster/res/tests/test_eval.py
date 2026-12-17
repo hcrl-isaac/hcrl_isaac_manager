@@ -342,11 +342,22 @@ class TargetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self._hung_run(d, "Traceback (most recent call last):"), "1")
 
+    def test_a_run_that_exits_itself_keeps_its_own_code_and_train_runs_are_left_to_their_watch(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            t = ev.make_target(Pool("desk", "ssh", {"user": "u"}), "box", 0)
+            runner = ev.runner_script(t, d, "x.py", [], [])
+            traps = "\n".join(line for line in runner.splitlines() if line.startswith("trap "))
+            Path(d, "finished").write_text("0\n")  # judged just as the run crashed on its own
+            subprocess.run(["bash", "-c", f"{traps}\nexit 3"], check=False)
+            self.assertEqual(Path(d, "status").read_text().strip(), "3")
+            self.assertIn("limit $$ 0 0s 0 /s/log 0s 0 /s", ev.runner_script(t, "/s", "x.py", [], [], shutdown=False))
+
     def test_the_slurm_runner_ends_a_hung_shutdown_too(self) -> None:
         t = ev.Target("amd-rtx", "slurm", "c571-003", 3, "u@login", "/w", "/w/artifacts", job="35", uuid="GPU-ab")
         runner = ev.slurm_runner_script(t, "/x", "/workspace/ext/r/s.py", [], "/c")
         self.assertIn("grep -qF 'SimulationContext cleared'", runner)
         self.assertIn('[ -n "$finished" ] && rc=0', runner)
+        self.assertIn("if false && tail", ev.slurm_runner_script(t, "/x", "/s.py", [], "/c", shutdown=False))
         self.assertEqual(subprocess.run(["bash", "-n"], input=runner, text=True).returncode, 0)
 
     def test_max_hours_caps_the_timeout(self) -> None:

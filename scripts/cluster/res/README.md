@@ -154,7 +154,7 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   `<DIR>/bookworm.sif` (pulled on first use; the 3.x wheels need glibc >= 2.35, newer than the clusters' hosts), with
   the same `/workspace/ext` mounts, stop file and heartbeat as any SLURM run, and the staged package repos on
   PYTHONPATH. Not with `--venv`. A root whose venv has no Isaac Sim (built kit-less) is used with a warning: only
-  Newton runs without Kit work there. An ssh run with neither `--root` nor `--venv` is refused when the box
+  Newton runs without Kit work there. An ssh card run with neither `--root`, `--venv`, `--cmd` nor `--cpus` is refused when the box
   workspace's ilab is not an Isaac Lab 3 venv (Python 3.12), rather than failing late on an Isaac Lab 3 import.
 - `--detach` starts the run in its own session and returns, printing how to follow its log and stop it. The run
   owns its stage dir, which its lease records, and the lease stays held until the card goes idle. `--timeout`
@@ -292,8 +292,8 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   file, never the command line.
 - The run starts in its own process group. `--timeout` (default none) and `--stall` (no output for 15 min; `0` turns
   it off) kill the whole group and confirm it is gone; so does Ctrl-C. The exit status is the script's own, an exit 0
-  after a Python traceback counts as a failure, and a killed run reports 124. A run (attached or detached) still
-  alive and silent 2 min after Isaac Lab's `SimulationContext cleared` is hung in Kit's shutdown with its work done:
+  after a Python traceback counts as a failure, and a killed run reports 124. A run of any script but train.py (whose watch
+  judges its end), attached or detached, still alive and silent 2 min after Isaac Lab's `SimulationContext cleared` is hung in Kit's shutdown with its work done:
   its runner stops it and records 0 (1 if it printed a traceback), so its lease is released.
 - Everything goes to `<stage>/log`, which starts with a MANIFEST of each repo's commit and dirty count. The stage is
   removed after success; a failed run keeps its log, MANIFEST and run.sh (its checkpoints and credentials are always
