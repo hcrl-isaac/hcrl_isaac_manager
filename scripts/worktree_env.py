@@ -46,7 +46,7 @@ def _resources_dir() -> str:
 
 RESOURCES_DIR = _resources_dir()
 # repos that join a set only through a worktree of their own: without one, a run imports the target's own install
-WT_ONLY_REPOS = ("holosoma",)
+WT_ONLY_REPOS = ("holosoma", "hcrl_retargeting")
 # repo -> its importable package root inside the repo, where that is not the repo root (the kinematic retargeting
 # package the workspace installs editable; hcrl_retargeting replaces holosoma); every other repo imports from its root
 SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting", "hcrl_retargeting": "holosoma_retargeting"}
