@@ -138,6 +138,7 @@ class CpuRunTest(unittest.TestCase):
         ws = self.tmp / "remote_ws"
         (ws / "ilab" / "bin").mkdir(parents=True)
         (ws / "ilab" / "bin" / "python").symlink_to(sys.executable)
+        (ws / "ilab" / "lib" / "python3.12").mkdir(parents=True)  # an Isaac Lab 3 ilab, so no --root is needed
         (ws / "resources" / "robot_rl").mkdir(parents=True)
         src = self.tmp / "local" / "robot_rl"
         _git_repo(src)
