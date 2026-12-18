@@ -5,7 +5,7 @@ Ray counts GPUs logically. This guard runs on each node (inside the Ray containe
 It never stops a running job, releases a hold only after the cards stay quiet for a few polls, and exits once its
 node leaves the cluster (a restarted head), so a restart's new guard is the only one.
 
-usage: gpu_guard.py [--address auto] [--hold-mib 1024] [--interval 30] [--release-after 3] [--max-failures 10]
+usage: gpu_guard.py [--address auto] [--hold-mib 1024] [--interval 30] [--release-after 3]
 """
 
 from __future__ import annotations
@@ -104,7 +104,6 @@ def main() -> None:
     ap.add_argument("--hold-mib", type=int, default=HOLD_MIB, help="memory at which a card counts as busy")
     ap.add_argument("--interval", type=float, default=30.0, help="seconds between polls")
     ap.add_argument("--release-after", type=int, default=3, help="quiet polls before a hold is released")
-    ap.add_argument("--max-failures", type=int, default=10, help="failed polls in a row before the guard exits")
     args = ap.parse_args()
 
     import ray
@@ -122,7 +121,6 @@ def main() -> None:
     actors: list = []
     holds = Holds(args.release_after)
     print(f"[gpu_guard] node {node_id[:12]}: hold at >= {args.hold_mib} MiB, poll every {args.interval:g}s", flush=True)
-    failures = 0
     while True:
         try:
             if not node_alive(node_id):
@@ -131,13 +129,9 @@ def main() -> None:
             used = card_memory_mib()
             wanted = external_cards(used, ray_job_gpus(node_id), args.hold_mib)
         except Exception as exc:  # a failed read changes nothing: keep the holds as they are
-            failures += 1
             print(f"[gpu_guard] poll failed ({exc}); holds unchanged at {len(actors)}", file=sys.stderr, flush=True)
-            if failures >= args.max_failures:
-                sys.exit(f"[gpu_guard] {failures} polls failed in a row; exiting")
             time.sleep(args.interval)
             continue
-        failures = 0
         target = holds.step(wanted)
         while len(actors) < target:
             name = f"{HOLD_PREFIX}{node_id[:12]}-{time.time_ns()}"
