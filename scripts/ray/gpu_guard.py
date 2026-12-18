@@ -2,7 +2,8 @@
 
 Ray counts GPUs logically. This guard runs on each node (inside the Ray container, after `ray start`), polls
 `nvidia-smi`, and keeps one placeholder actor (`num_gpus=1`, pinned to the node) per card that non-Ray work occupies.
-It never stops a running job, and it releases a hold only after the cards have stayed quiet for a few polls.
+It never stops a running job, releases a hold only after the cards stay quiet for a few polls, and exits once its
+node leaves the cluster (a restarted head), so a restart's new guard is the only one.
 
 usage: gpu_guard.py [--address auto] [--hold-mib 1024] [--interval 30] [--release-after 3]
 """
@@ -90,6 +91,13 @@ def ray_job_gpus(node_id: str) -> float:
     return total
 
 
+def node_alive(node_id: str) -> bool:
+    """Whether this node is alive in the cluster the dashboard serves now (a restarted head gives new node ids)."""
+    from ray.util.state import list_nodes
+
+    return any(n.state == "ALIVE" for n in list_nodes(filters=[("node_id", "=", node_id)]))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--address", default="auto", help="the Ray cluster to join (default: this node's)")
@@ -115,6 +123,9 @@ def main() -> None:
     print(f"[gpu_guard] node {node_id[:12]}: hold at >= {args.hold_mib} MiB, poll every {args.interval:g}s", flush=True)
     while True:
         try:
+            if not node_alive(node_id):
+                # `ray up` restarts the cluster but not this nohup'd process: leave rather than spin on a dead one
+                sys.exit(f"[gpu_guard] node {node_id[:12]} is gone from the cluster; exiting")
             used = card_memory_mib()
             wanted = external_cards(used, ray_job_gpus(node_id), args.hold_mib)
         except Exception as exc:  # a failed read changes nothing: keep the holds as they are
