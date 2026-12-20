@@ -1,4 +1,4 @@
-"""`pls announce`: announcements between claude.ai projects, delivered into their threads by a Claude Code hook.
+"""`pls announce`: announcements between claude.ai projects, delivered by each project's Mailbox thread (`watch`).
 
 Announcements, acks and project names are emails in a dedicated Gmail inbox, sent and read through the Gmail API
 (reachable from cloud threads, unlike mail ports), so the inbox is also the readable board. Standard library only:
@@ -11,13 +11,11 @@ import argparse
 import base64
 import datetime as dt
 import difflib
-import fcntl
 import http.server
 import json
 import os
 import re
 import secrets
-import shlex
 import sys
 import time
 import urllib.error
@@ -39,28 +37,19 @@ CRED_ENV = ("PLS_ANNOUNCE_GMAIL_CLIENT_ID", "PLS_ANNOUNCE_GMAIL_CLIENT_SECRET", 
 CACHE = Path(os.environ.get("PLS_ANNOUNCE_CACHE", Path.home() / ".cache" / "pls-announce"))
 HEADER = "X-Pls-Announce"  # the record, base64 in numbered headers short enough never to be folded
 HEADER_CHUNK = 60
-FETCH_CAP = 25  # uncached mails read per refresh, so a cold cache fills over a few calls within the hook timeout
+FETCH_CAP = 25  # uncached mails read per refresh, so a cold cache fills over a few calls
 SUBJECT_TAG = "[pls]"
-REFRESH_S = 60  # a thread's hook reaches Gmail at most once a minute
+REFRESH_S = 60  # a cached board is read from Gmail again after a minute
 HTTP_TIMEOUT_S = 8
 DEFAULT_EXPIRES, MAX_EXPIRES = dt.timedelta(days=1), dt.timedelta(days=14)
-MAX_BLOCK = dt.timedelta(hours=1)
 MAILBOX_BEAT = dt.timedelta(minutes=110)  # a mailbox re-arms `watch` within this, under the 2 h background-task cap
 MIN_WHY = 20  # characters: a --why must name what breaks or is wasted
 ALL = "all"
 PROJECT_ID = re.compile(r"\bchan_[A-Za-z0-9]{10,}\b")
-# a wake's own tag carries the project's current name; the session-context line is fixed at thread start
-WAKE_TAG = re.compile(r'<project id="(chan_[A-Za-z0-9]+)"(?: name="([^"]*)")?')
-CONTEXT_LINE = re.compile(r'Project: "([^"]*)" \(id: `?(chan_[A-Za-z0-9]+)`?\)')
-WAKE_REASON = re.compile(r'<wake reason="([a-z-]+)"')
-THREAD_TAG = re.compile(r'<thread ts="(cmsg_[A-Za-z0-9]+)"')
-CHAT_MESSAGE = re.compile(r"<project [^>]*>\s*<message ")  # a message right under the project: the project chat
-COORDINATOR_REASONS = {"thread-activity", "project-activity", "thread-session-requires-action"}
-ENV_LINE = re.compile(r"\bPLS_PROJECT=(chan_[A-Za-z0-9]+)")  # a Remote Control session's instructions name it this way
 Party = tuple[str, str]  # (project id, name)
 DURATION = re.compile(r"^(\d+)([mhd])$")
 UNITS = {"m": "minutes", "h": "hours", "d": "days"}
-UTC = dt.timezone(dt.timedelta(0))  # not dt.UTC: the hook runs on hcrl2's system Python 3.10
+UTC = dt.timezone(dt.timedelta(0))  # not dt.UTC: Mailbox threads run it on hcrl2's system Python 3.10
 
 
 class AnnounceError(Exception):
@@ -146,7 +135,7 @@ def _write_json(path: Path, value: object, mode: int | None = None) -> None:
 def _log(msg: str) -> None:
     try:
         CACHE.mkdir(parents=True, exist_ok=True)
-        with open(CACHE / "hook.log", "a") as f:
+        with open(CACHE / "announce.log", "a") as f:
             f.write(f"{stamp(now())} {msg}\n")
     except OSError:
         pass
@@ -392,107 +381,29 @@ def for_project(board: dict, pid: str | None) -> list[dict]:
     return sorted(out, key=lambda it: it["created"])
 
 
-def for_session(board: dict, state: dict) -> list[dict]:
-    """The items a Claude session gets: a coordinator every item to its project, a thread only urgent ones and
-    replies to its own sends.
-
-    Args:
-        board: As load_board returns it.
-        state: The session's learned project, role and thread.
-
-    Returns:
-        The items, oldest first.
-    """
-    items = for_project(board, state.get("project"))
-    if state.get("role") == "coordinator":
-        return items
-    mine = state.get("thread")
-    return [it for it in items if it.get("urgent") or (mine and it.get("thread") == mine)]
-
-
-def blocking(board: dict, pid: str | None, verb: str) -> dict | None:
-    """The live, unacked item that blocks `pls <verb>` for a project.
-
-    Args:
-        board: As load_board returns it.
-        pid: The caller's project id.
-        verb: The pls verb about to run.
-
-    Returns:
-        The blocking item, or None.
-    """
-    if verb == "announce":
-        return None  # announce and its ack are never blocked, so a project can always ack its way out
-    for it in for_project(board, pid):
-        until = it.get("block_until")
-        if until and verb in it.get("block", []) and parse_stamp(until) > now() and not acked(board, it["id"], pid):
-            return it
-    return None
-
-
-# ---- who this thread is
-
-
-def session_file(sid: str) -> Path:
-    return CACHE / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', sid)}.json"
-
-
-def my_thread() -> str | None:
-    """The caller's thread root id, when the hook learned it is a thread (replies to its sends come back there)."""
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    state = _read_json(session_file(sid), {}) if sid else {}
-    return state.get("thread") if state.get("role") == "thread" else None
+# ---- who this is
 
 
 def identity(project: str | None = None) -> tuple[str | None, str | None]:
     """The caller's project.
 
     Args:
-        project: A `--project` id or name, which wins over PLS_PROJECT (coordinators have no hook-learned project).
+        project: A `--project` id or name, which wins over PLS_PROJECT.
 
     Returns:
-        (project id, name) from `project` or PLS_PROJECT, else from what the hook learned for this session; else Nones.
+        (project id, name as given); Nones when neither is set.
     """
     env = (project or os.environ.get("PLS_PROJECT", "")).strip()
-    if env:
-        if PROJECT_ID.fullmatch(env):
-            return env, None
-        board = _safe_board()
-        return (resolve(env, board["projects"]) if board else None), env
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    state = _read_json(session_file(sid), {}) if sid else {}
-    return state.get("project"), state.get("name")
-
-
-def learn_identity(prompt: str) -> tuple[str | None, str | None]:
-    """A project id and current name read from a wake's text (name None when the wake carries none)."""
-    if m := WAKE_TAG.search(prompt):
-        return m.group(1), m.group(2)
-    if m := CONTEXT_LINE.search(prompt):
-        return m.group(2), None  # a thread-start name may be stale, so it only names a project not yet registered
-    if m := ENV_LINE.search(prompt):
-        return m.group(1), None
-    return None, None
-
-
-def learn_role(prompt: str) -> tuple[str | None, str | None]:
-    """(role, thread) from a wake: `coordinator` for project-chat and thread-activity wakes, `thread` with its root id
-    for a wake inside one thread; Nones when the wake doesn't tell."""
-    reason = m.group(1) if (m := WAKE_REASON.search(prompt)) else None
-    if reason in COORDINATOR_REASONS or CHAT_MESSAGE.search(prompt):
-        return "coordinator", None
-    if reason and (m := THREAD_TAG.search(prompt)):
-        return "thread", m.group(1)
-    return None, None
-
-
-def context_name(prompt: str) -> str | None:
-    m = CONTEXT_LINE.search(prompt)
-    return m.group(1) if m else None
+    if not env:
+        return None, None
+    if PROJECT_ID.fullmatch(env):
+        return env, None
+    board = _safe_board()
+    return (resolve(env, board["projects"]) if board else None), env
 
 
 def _safe_board(max_age: float = REFRESH_S) -> dict | None:
-    """The board, or None when it can't be read: delivery and the verb gate never fail what they ride on."""
+    """The board, or None when it can't be read (logged), for steps that must not fail their caller."""
     try:
         return load_board(max_age)
     except Exception as e:
@@ -505,20 +416,11 @@ def _safe_board(max_age: float = REFRESH_S) -> dict | None:
 
 def render(it: dict, projects: dict[str, dict]) -> str:
     head = f"[announcement {it['id']} from {name_of(it['from'], projects)}"
-    if it.get("thread"):
-        head += ", a reply to your thread's announcement"
     if it.get("urgent"):
         head += f", URGENT: {it['why']}"
     lines = [head + "]", it["text"]]
-    if it.get("block_until") and parse_stamp(it["block_until"]) > now():
-        verbs = ", ".join(f"pls {v}" for v in it["block"])
-        lines.append(f"Blocks {verbs} until {it['block_until']} unless your project acks it.")
     if it.get("urgent"):
         lines.append(f"Ack once your project has acted on it: pls announce ack {it['id']}")
-    if it.get("from_thread"):
-        lines.append(
-            f'Implementation details go straight to the sending thread: pls announce reply {it["id"]} "<text>"'
-        )
     return "\n".join(lines)
 
 
@@ -526,72 +428,28 @@ def deliver(items: list[dict], projects: dict[str, dict]) -> str:
     if not items:
         return ""
     head = (
-        f"Cross-project announcement{'s' if len(items) > 1 else ''} (pls announce; shown once per session). "
+        f"Cross-project announcement{'s' if len(items) > 1 else ''} (pls announce inbox). "
         "Act on it if it affects your work, and tell the person if it changes what they asked for. A coordinator "
         "passes an item on to the threads it concerns."
     )
     return head + "\n\n" + "\n\n".join(render(it, projects) for it in items)
 
 
-# ---- the hook
+# ---- upkeep
 
 
-def hook(event: dict) -> dict | None:
-    """Claude Code hook: learn the thread's project from its wakes, then hand it any announcement it hasn't seen."""
-    name = event.get("hook_event_name")
-    if name not in ("UserPromptSubmit", "PostToolUse"):
-        return None
-    sfile = session_file(event.get("session_id") or "unknown")
-    sfile.parent.mkdir(parents=True, exist_ok=True)
-    with open(sfile.with_suffix(".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # parallel tool calls run hooks at once: one delivery each
-        return _hook(name, sfile, event)
-
-
-def _hook(name: str, sfile: Path, event: dict) -> dict | None:
-    state = _read_json(sfile, {"project": None, "name": None, "seen": []})
-    if name == "UserPromptSubmit":
-        prompt = event.get("prompt", "")
-        pid, current = learn_identity(prompt)
-        if pid:
-            state.update(project=pid, name=current or state.get("name") or context_name(prompt))
-            role, thread = learn_role(prompt)
-            if role and not state.get("role"):  # a session's role never changes; its first telling wake decides
-                state.update(role=role, thread=thread)
-            _write_json(sfile, state)
-            _register(pid, current, context_name(prompt))
-    board = _safe_board()
-    if board is None:
-        return None
-    _cleanup(board)
-    fresh = [it for it in for_session(board, state) if it["id"] not in state["seen"]]
-    if name == "PostToolUse":  # mid-turn only urgent items interrupt; the rest wait for the next turn
-        fresh = [it for it in fresh if it.get("urgent")]
-    if not fresh:
-        return None
-    state["seen"] = [*state["seen"], *(it["id"] for it in fresh)][-500:]
-    _write_json(sfile, state)
-    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": deliver(fresh, board["projects"])}}
-
-
-def _register(pid: str, current: str | None, start_name: str | None) -> None:
-    """Record a project's name: a wake's current name always, a thread-start name only for an unknown project."""
-    board = _safe_board()
-    if board is None:
-        return
+def register(pid: str, name: str) -> None:
+    """Record a project's name on the board, when it is new or changed."""
+    board = load_board(max_age=0)
     known = board["projects"].get(pid, {}).get("name")
-    name = current if current else (None if known else start_name)
-    if not name or name == known:
+    if name == known:
         return
     what = f"rename {known} -> {name}" if known else f"register {name}"
-    try:
-        rec = {"kind": "project", "id": pid, "name": name, "created": stamp(now())}
-        rec["_mid"] = post(rec, f"project {what}", pid, inbox=False, sender=(pid, name))
-        board["records"][rec["_mid"]] = rec  # so other threads here don't post it again before search catches up
-        board["projects"][pid] = {"name": name, "updated": rec["created"]}
-        _write_json(CACHE / "board.json", board)
-    except AnnounceError as e:
-        _log(str(e))
+    rec = {"kind": "project", "id": pid, "name": name, "created": stamp(now())}
+    rec["_mid"] = post(rec, f"project {what}", pid, inbox=False, sender=(pid, name))
+    board["records"][rec["_mid"]] = rec
+    board["projects"].setdefault(pid, {}).update(name=name, updated=rec["created"])
+    _write_json(CACHE / "board.json", board)
 
 
 def _cleanup(board: dict) -> None:
@@ -623,39 +481,21 @@ def send(args: argparse.Namespace) -> None:
     else:
         pid, my_name = identity()
     if not pid:
-        raise AnnounceError(
-            "[announce] can't tell which project this is: run it from a project thread, or set PLS_PROJECT or --from"
-        )
+        raise AnnounceError("[announce] can't tell which project this is: set PLS_PROJECT or pass --from")
     to = sorted({resolve(t, board["projects"]) for t in args.to})
     if not args.text.strip():
         raise AnnounceError("[announce] the text is empty")
     expires = parse_duration(args.expires)
     if not dt.timedelta(0) < expires <= MAX_EXPIRES:
         raise AnnounceError(f"[announce] --expires is at most {MAX_EXPIRES.days}d")
-    urgent = args.urgent or bool(args.block)
+    urgent = args.urgent
     if urgent and len((args.why or "").strip()) < MIN_WHY:
         raise AnnounceError(
-            f"[announce] --urgent and --block need --why: one line ({MIN_WHY}+ characters) naming what breaks or is "
+            f"[announce] --urgent needs --why: one line ({MIN_WHY}+ characters) naming what breaks or is "
             "wasted if the receiver keeps working before reading this"
         )
     if args.why and not urgent:
         raise AnnounceError("[announce] --why goes with --urgent (a normal announcement needs none)")
-    block, block_until = [], None
-    if args.block:
-        if not args.block_for:
-            raise AnnounceError(
-                f"[announce] --block needs --block-for (at most {_fmt(MAX_BLOCK)}), so it can't deadlock"
-            )
-        span = parse_duration(args.block_for)
-        if not dt.timedelta(0) < span <= MAX_BLOCK:
-            raise AnnounceError(f"[announce] --block-for is at most {_fmt(MAX_BLOCK)}")
-        block = sorted({v.strip() for v in args.block.split(",") if v.strip()})
-        verbs = pls_verbs()
-        if "announce" in block or not block or (verbs and not set(block) <= verbs):
-            raise AnnounceError(f"[announce] --block takes pls verbs (e.g. run,stage), never announce: {sorted(verbs)}")
-        block_until = stamp(now() + span)
-    elif args.block_for:
-        raise AnnounceError("[announce] --block-for goes with --block")
     created = now()
     recent = stamp(created - dt.timedelta(minutes=10))
     for it in board["items"].values():
@@ -669,21 +509,15 @@ def send(args: argparse.Namespace) -> None:
         "to": to,
         "urgent": urgent,
         "why": (args.why or "").strip() or None,
-        "block": block,
-        "block_until": block_until,
         "created": stamp(created),
         "expires": stamp(created + expires),
         "text": args.text.strip(),
-        "from_thread": my_thread(),
-        "thread": getattr(args, "thread", None),
     }
     who = ", ".join(name_of(t, board["projects"]) for t in to)
-    tag = "[blocking] " if block else "[urgent] " if urgent else ""
+    tag = "[urgent] " if urgent else ""
     sender = my_name or name_of(pid, board["projects"])
     first = item["text"].splitlines()[0][:72]
     body = item["text"] + (f"\n\nWhy urgent: {item['why']}" if urgent else "")
-    if block:
-        body += f"\nBlocks pls {', '.join(block)} for {who} until {block_until} or their ack."
     item["_mid"] = post(
         item,
         f"{tag}{sender} -> {who}: {first}",
@@ -698,7 +532,7 @@ def send(args: argparse.Namespace) -> None:
     print(f"[announce] sent {item['id']} to {who}")
     for t in (t for t in to if t != ALL and not mailbox_live(board, t)):
         print(
-            f"[announce] {name_of(t, board['projects'])} has no live mailbox: it gets this at its coordinator's next turn"
+            f"[announce] {name_of(t, board['projects'])} has no live Mailbox thread: it gets this once one is armed again"
         )
 
 
@@ -730,17 +564,12 @@ def ack(args: argparse.Namespace) -> None:
 
 
 def reply(args: argparse.Namespace) -> None:
-    """Answer an item and ack it: the answer goes to its project, delivered to the thread that sent it."""
+    """Answer an item and ack it: the answer goes to its project, in the item's mail thread."""
     board = load_board(max_age=0)
     item = board["items"].get(args.id)
     if item is None:
         raise AnnounceError(f"[announce] no announcement {args.id}")
-    args.to, args.thread, args.mail_thread, args.from_ = (
-        [item["from"]],
-        item.get("from_thread"),
-        item.get("_thread"),
-        args.project,
-    )
+    args.to, args.mail_thread, args.from_ = [item["from"]], item.get("_thread"), args.project
     send(args)
     pid, _ = identity(args.project)
     if pid in item["to"] and live(item) and not acked(board, args.id, pid):
@@ -764,7 +593,7 @@ def _unacked(board: dict, pid: str) -> list[dict]:
 
 
 def _print_inbox(items: list[dict], board: dict, pid: str) -> None:
-    print(deliver(items, board["projects"]).replace(" (pls announce; shown once per session)", " (pls announce inbox)"))
+    print(deliver(items, board["projects"]))
     print(f"\nOnce your project has acted on or passed on an item: pls-announce ack <id> --project {pid}")
 
 
@@ -784,7 +613,7 @@ def inbox(args: argparse.Namespace) -> None:
 
 
 def mailbox_live(board: dict, pid: str) -> bool:
-    """Whether the project's mailbox session has armed `watch` recently (it re-arms at least every MAILBOX_BEAT)."""
+    """Whether the project's Mailbox thread has armed `watch` recently (it re-arms at least every MAILBOX_BEAT)."""
     alive = board["projects"].get(pid, {}).get("alive")
     return bool(alive) and now() - parse_stamp(alive) < MAILBOX_BEAT + dt.timedelta(minutes=20)
 
@@ -814,7 +643,14 @@ def watch(args: argparse.Namespace) -> None:
     if timeout > MAILBOX_BEAT:
         raise AnnounceError(f"[announce] --timeout is at most {_fmt(MAILBOX_BEAT)}, so the heartbeat stays fresh")
     end = time.time() + timeout.total_seconds()
-    _beat(load_board(max_age=0), pid)
+    if args.name:
+        try:
+            register(pid, args.name)
+        except AnnounceError as e:  # a name can wait for the next arm; the mailbox can't
+            print(e, file=sys.stderr, flush=True)
+    board = load_board(max_age=0)
+    _beat(board, pid)
+    _cleanup(board)
     while True:
         try:
             board = load_board(max_age=0)
@@ -851,28 +687,6 @@ def projects(args: argparse.Namespace) -> None:
     for pid, p in sorted(board["projects"].items(), key=lambda kv: kv[1].get("name", "").lower()):
         box = "mailbox live" if mailbox_live(board, pid) else f"mailbox down (last armed {p.get('alive', 'never')})"
         print(f"{p.get('name', '?'):<32} {pid}  {box}")
-
-
-def install_hook(args: argparse.Namespace) -> None:
-    """Add the delivery hook to a Claude Code settings file (idempotent)."""
-    src = Path(__file__).resolve().parents[1]
-    q = shlex.quote(str(src))
-    cmd = f"[ ! -d {q} ] || PYTHONPATH={q} python3 -m hcrl_cli.announce hook"  # a missing checkout stays silent
-    path = Path(args.settings).expanduser()
-    settings = _read_json(path, None) if path.exists() else {}
-    if not isinstance(settings, dict):
-        raise AnnounceError(f"[announce] {path} doesn't parse as JSON; fix it first (nothing was written)")
-    hooks = settings.setdefault("hooks", {})
-    for event in ("UserPromptSubmit", "PostToolUse"):
-        groups = [
-            g
-            for g in hooks.get(event, [])
-            if not any("hcrl_cli.announce hook" in h.get("command", "") for h in g.get("hooks", []))
-        ]
-        groups.append({"hooks": [{"type": "command", "command": cmd, "timeout": 30}]})
-        hooks[event] = groups
-    _write_json(path, settings)
-    print(f"[announce] delivery hook installed in {path}")
 
 
 def auth(args: argparse.Namespace) -> None:
@@ -928,54 +742,22 @@ def auth(args: argparse.Namespace) -> None:
         print(f"  {k}={v}")
 
 
-def check_verb(verb: str) -> str | None:
-    """The refusal for `pls <verb>` while an announcement blocks it for the caller's project.
-
-    Args:
-        verb: The pls verb about to run.
-
-    Returns:
-        The refusal text, or None (also whenever the board can't be read).
-    """
-    try:
-        pid, _ = identity()
-    except Exception:
-        return None
-    board = _safe_board() if pid else None
-    it = blocking(board, pid, verb) if board else None
-    if it is None:
-        return None
-    return f"[pls] pls {verb} is blocked by an announcement until {it['block_until']}:\n\n" + render(
-        it, board["projects"]
-    )
-
-
-def pls_verbs() -> set[str]:
-    """pls's verbs, or an empty set where the full CLI doesn't import (a bare cloud checkout)."""
-    try:
-        from hcrl_cli.cli import VERBS
-    except Exception:
-        return set()
-    return set(VERBS) - {"announce"}
-
-
 def _fmt(t: dt.timedelta) -> str:
     return f"{int(t.total_seconds() // 3600)}h"
 
 
-USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--block VERBS --block-for 1h] [--expires 1d] TEXT
-       pls announce reply ID [--urgent --why WHY] [--project P] TEXT   answer an item; it reaches the thread that sent it
-       pls announce ack ID [--project P]  acknowledge an announcement for your project (lifts any block on it)
-       pls announce inbox [--project P]   items to your project it hasn't acked (a coordinator's check each turn)
-       pls announce watch [--project P] [--timeout 110m]  wait for one; a mailbox session runs it in the background
+USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--expires 1d] TEXT
+       pls announce reply ID [--urgent --why WHY] [--project P] TEXT   answer an item (and ack it)
+       pls announce ack ID [--project P]  acknowledge an announcement for your project
+       pls announce inbox [--project P]   items to your project it hasn't acked
+       pls announce watch [--project P] [--name NAME] [--timeout 110m]  wait for one; a Mailbox thread runs it
        pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
        pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
        pls announce auth --client-id ID --client-secret S   one-time Gmail sign-in (a machine with a browser)
-       pls announce install-hook [--settings PATH]          add the delivery hook to Claude Code's settings
 
-A project's coordinator gets every item sent to the project and passes it on; its threads get only urgent items
-(mid-turn) and replies to their own sends.
+Each project's Mailbox thread runs `watch` in the background and posts every item sent to the project in its
+thread, where the coordinator acts on it or passes it on. `--name` registers the project's name on the board.
 
 Urgent means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads is
 changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal."""
@@ -987,8 +769,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--to", action="append", default=[])
     p.add_argument("--urgent", action="store_true")
     p.add_argument("--why")
-    p.add_argument("--block")
-    p.add_argument("--block-for")
     p.add_argument("--expires", default=f"{DEFAULT_EXPIRES.days}d")
     p.add_argument("--from", dest="from_")
     p.add_argument("text", nargs="?")
@@ -1004,6 +784,7 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("--project")
     elif verb == "watch":
         sp.add_argument("--project")
+        sp.add_argument("--name")
         sp.add_argument("--interval", type=float, default=15.0)
         sp.add_argument("--timeout", default=f"{int(MAILBOX_BEAT.total_seconds() // 60)}m")
     elif verb == "list":
@@ -1019,9 +800,6 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("--expires", default=f"{DEFAULT_EXPIRES.days}d")
         sp.add_argument("--project")
         sp.add_argument("text")
-        sp.set_defaults(block=None, block_for=None)
-    elif verb == "install-hook":
-        sp.add_argument("--settings", default="~/.claude/settings.json")
     elif verb == "auth":
         sp.add_argument("--client-id", required=True)
         sp.add_argument("--client-secret", required=True)
@@ -1036,7 +814,6 @@ SUBCOMMANDS = {
     "list": show,
     "log": log,
     "projects": projects,
-    "install-hook": install_hook,
     "auth": auth,
 }
 
@@ -1044,14 +821,7 @@ SUBCOMMANDS = {
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["hook"]:
-        try:
-            out = hook(json.loads(sys.stdin.read() or "{}"))
-        except Exception as e:  # a hook never breaks the thread it runs in
-            _log(f"hook: {type(e).__name__}: {e}")
-            out = None
-        if out:
-            print(json.dumps(out))
-        return
+        return  # Claude Code settings that still run the removed delivery hook stay silent
     try:
         if argv[:1] and argv[0] in SUBCOMMANDS:
             SUBCOMMANDS[argv[0]](_subparser(argv[0]).parse_args(argv[1:]))

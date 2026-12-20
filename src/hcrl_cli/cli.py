@@ -114,7 +114,7 @@ VERBS: dict[str, tuple[str, str, str, Callable[[list[str]], None]]] = {
     "sim2real": ("other", "<cmd> [args]", "hcrl_sim2real: MuJoCo sim/sysid, replay, fits, measure, fetch-model/policy", sim2real),
     "upload-artifacts": ("other", "[args]", "upload managed large-file resources to W&B as artifacts", infra.upload_artifacts),
     "test": ("other", "[<repo>] [--wt <set>] [args]", "a workspace repo's CPU smoke tests (default hcrl_isaaclab), or a worktree set's", _first("repo", workspace.test, "hcrl_isaaclab")),
-    "announce": ("other", "--to P [--urgent --why W] [--block V --block-for 1h] TEXT | ack|list|log|projects", "announce to other projects' threads (delivered by a hook)", announce.main),
+    "announce": ("other", "--to P [--urgent --why W] TEXT | reply|ack|inbox|watch|list|log|projects", "announce to other projects (delivered by their Mailbox threads)", announce.main),
     "test-scripts": ("other", "", "the manager's own script tests (stubs only; CI runs these)", _no_args(workspace.test_scripts)),
     "cluster": ("retired", "", "", infra.cluster),
 }  # fmt: skip
@@ -150,8 +150,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     # argparse sees only the verb: the rest reaches the verb byte for byte, a literal `--` included.
     verb = p.parse_args(argv[:1]).verb
     if CLOUD_MARKER.is_file() and (why := _cloud_refusal(verb, argv[1:])):
-        sys.exit(why)
-    if why := announce.check_verb(verb):
         sys.exit(why)
     proc.CALLER_CWD = os.getcwd()
     if verb not in KEEP_CWD:
