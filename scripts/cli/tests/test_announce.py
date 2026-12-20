@@ -1,4 +1,4 @@
-"""`pls announce` (src/hcrl_cli/announce.py): addressing, validation, delivery by the hook, blocking.
+"""`pls announce` (src/hcrl_cli/announce.py): addressing, validation, the inbox and the Mailbox's watch.
 
 Gmail is stubbed: the board is an in-memory dict and mail is recorded, never sent.
 """
@@ -8,7 +8,6 @@ import datetime as dt
 import email
 import email.policy
 import io
-import json
 import os
 import sys
 import tempfile
@@ -30,8 +29,6 @@ def item(
     to: list[str],
     frm: str = INFRA,
     urgent: bool = False,
-    block: tuple[str, ...] | list[str] = (),
-    block_for: dt.timedelta | None = None,
     age: dt.timedelta = dt.timedelta(0),
     life: dt.timedelta = dt.timedelta(days=1),
 ) -> dict:
@@ -42,10 +39,8 @@ def item(
         "id": iid,
         "from": frm,
         "to": list(to),
-        "urgent": urgent or bool(block),
-        "why": "bundles move at 14:00, runs reading them fail" if urgent or block else None,
-        "block": list(block),
-        "block_until": an.stamp(created + block_for) if block_for else None,
+        "urgent": urgent,
+        "why": "bundles move at 14:00, runs reading them fail" if urgent else None,
         "created": an.stamp(created),
         "expires": an.stamp(created + life),
         "text": f"text of {iid}",
@@ -59,7 +54,7 @@ def board(*items: dict, acks: tuple[str, ...] | list[str] = ()) -> dict:
         "records": recs,
         "items": {i["id"]: i for i in items},
         "acks": list(acks),
-        "projects": PROJECTS,
+        "projects": {pid: dict(p) for pid, p in PROJECTS.items()},
     }
 
 
@@ -67,11 +62,7 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        patches = [
-            mock.patch.object(an, "CACHE", Path(self.tmp.name)),
-            mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}, clear=False),
-        ]
-        for p in patches:
+        for p in (mock.patch.object(an, "CACHE", Path(self.tmp.name)), mock.patch.dict(os.environ)):
             p.start()
             self.addCleanup(p.stop)
         os.environ.pop("PLS_PROJECT", None)
@@ -86,9 +77,8 @@ class Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def as_project(self, pid: str, name: str | None = None, role: str | None = None, thread: str | None = None) -> None:
-        state = {"project": pid, "name": name, "seen": [], "role": role, "thread": thread}
-        an._write_json(an.session_file("s1"), state)
+    def as_project(self, pid: str) -> None:
+        os.environ["PLS_PROJECT"] = pid
 
 
 class TestAddressing(Base):
@@ -106,14 +96,11 @@ class TestAddressing(Base):
         with self.assertRaisesRegex(an.AnnounceError, "give the id"):
             an.resolve("infra", {**PROJECTS, "chan_01Otherxxxxxxxxxxxxxx": {"name": "Infra"}})
 
-    def test_identity_from_a_wake(self) -> None:
-        wake = '<wake><project id="chan_01AqrMYtZ3XoMjTepeJxtMyy" name="infra" type="project">'
-        self.assertEqual(an.learn_identity(wake), (INFRA, "infra"))
-        start = 'Project: "infra" (id: `chan_01AqrMYtZ3XoMjTepeJxtMyy`)'
-        self.assertEqual(an.learn_identity(start), (INFRA, None))
-        self.assertEqual(an.context_name(start), "infra")
-        self.assertEqual(an.learn_identity("export PLS_PROJECT=chan_01AqrMYtZ3XoMjTepeJxtMyy; pls run"), (INFRA, None))
-        self.assertEqual(an.learn_identity("no project here"), (None, None))
+    def test_identity_from_the_flag_or_pls_project(self) -> None:
+        self.assertEqual(an.identity(), (None, None))
+        self.as_project(INFRA)
+        self.assertEqual(an.identity(), (INFRA, None))
+        self.assertEqual(an.identity("manipulation BFM"), (BFM, "manipulation BFM"))
 
 
 class TestOwnProject(Base):
@@ -130,14 +117,14 @@ class TestSend(Base):
         return self.mail[-1]
 
     def test_normal_send_writes_one_item(self) -> None:
-        self.as_project(INFRA, "infra")
+        self.as_project(INFRA)
         it, message = self.send("--to", "world-model FB", "bundles renamed")
         self.assertEqual((it["from"], it["to"], it["urgent"]), (INFRA, [WMFB], False))
         self.assertEqual(an.parse_stamp(it["expires"]) - an.parse_stamp(it["created"]), dt.timedelta(days=1))
         self.assertEqual(message, "infra -> world-model FB: bundles renamed")
 
     def test_a_repeat_within_minutes_is_not_sent_again(self) -> None:
-        self.as_project(INFRA, "infra")
+        self.as_project(INFRA)
         self.send("--to", "world-model FB", "bundles renamed")
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             an.send(an.parser().parse_args(["--to", "world-model FB", "bundles renamed"]))
@@ -147,173 +134,28 @@ class TestSend(Base):
     def test_urgent_needs_a_real_why(self) -> None:
         self.as_project(INFRA)
         for argv in (["--urgent"], ["--urgent", "--why", "soon"]):
-            with self.assertRaisesRegex(an.AnnounceError, "need --why"):
+            with self.assertRaisesRegex(an.AnnounceError, "needs --why"):
                 self.send("--to", "infra", *argv, "x")
         with self.assertRaisesRegex(an.AnnounceError, "goes with --urgent"):
             self.send("--to", "infra", "--why", "a long enough reason to matter", "x")
-
-    def test_block_needs_a_short_timeout(self) -> None:
-        self.as_project(INFRA)
-        why = ["--why", "bundles move at 14:00, runs reading them fail"]
-        with self.assertRaisesRegex(an.AnnounceError, "needs --block-for"):
-            self.send("--to", "all", "--block", "run", *why, "x")
-        with self.assertRaisesRegex(an.AnnounceError, "at most 1h"):
-            self.send("--to", "all", "--block", "run", "--block-for", "2h", *why, "x")
-        with self.assertRaisesRegex(an.AnnounceError, "never announce"):
-            self.send("--to", "all", "--block", "announce", "--block-for", "1h", *why, "x")
-        it, message = self.send("--to", "all", "--block", "run,stage", "--block-for", "30m", *why, "x")
-        self.assertEqual((it["block"], it["urgent"]), (["run", "stage"], True))
-        self.assertTrue(message.startswith("[blocking] infra -> all"))
-
-    def test_a_reply_goes_to_the_sending_thread(self) -> None:
-        q = item("q1", [INFRA], frm=BFM)
-        q["from_thread"] = "cmsg_B1"
-        self.board = board(q)
-        self.as_project(INFRA, "infra", role="thread", thread="cmsg_I1")
-        it, message = self.send("--to", "manipulation BFM", "first")
-        self.assertEqual((it["from_thread"], it["thread"]), ("cmsg_I1", None))
-        an.reply(an._subparser("reply").parse_args(["q1", "the cfg field is spawn_height"]))
-        it, message = self.mail[-2]  # then the ack
-        self.assertEqual((it["to"], it["thread"], it["from_thread"]), ([BFM], "cmsg_B1", "cmsg_I1"))
-        self.assertEqual(message, "infra -> manipulation BFM: the cfg field is spawn_height")
 
     def test_expiry_is_capped(self) -> None:
         self.as_project(INFRA)
         with self.assertRaisesRegex(an.AnnounceError, "at most 14d"):
             self.send("--to", "all", "--expires", "15d", "x")
 
-    def test_empty_text_and_bad_verbs_are_refused(self) -> None:
+    def test_empty_text_is_refused(self) -> None:
         self.as_project(INFRA)
         with self.assertRaisesRegex(an.AnnounceError, "text is empty"):
             self.send("--to", "all", "  ")
-        why = ["--why", "bundles move at 14:00, runs reading them fail"]
-        with self.assertRaisesRegex(an.AnnounceError, "takes pls verbs"):
-            self.send("--to", "all", "--block", "runs", "--block-for", "1h", *why, "x")
-        with self.assertRaisesRegex(an.AnnounceError, "at most 1h"):
-            self.send("--to", "all", "--block", "run", "--block-for", "0m", *why, "x")
 
     def test_unknown_sender_is_refused(self) -> None:
         with self.assertRaisesRegex(an.AnnounceError, "can't tell which project"):
             self.send("--to", "all", "x")
 
 
-class TestHook(Base):
-    def run_hook(self, event: str, prompt: str | None = None) -> dict | None:
-        e = {"hook_event_name": event, "session_id": "s1"}
-        if prompt is not None:
-            e["prompt"] = prompt
-        return an.hook(e)
-
-    def wake(self, pid: str = WMFB, name: str = "world-model FB", thread: str | None = None) -> str:
-        msg = '<message trigger="true" from="human">hi</message>'
-        inner = f'<thread ts="{thread}">{msg}</thread>' if thread else f"\n  {msg}"
-        return f'<wake reason="mention"><project id="{pid}" name="{name}" type="project">{inner}</project></wake>'
-
-    def test_turn_start_delivers_once_and_learns_the_project(self) -> None:
-        self.board = board(item("a1", [WMFB]), item("a2", [BFM]), item("a3", ["all"]), item("a4", ["all"], frm=WMFB))
-        out = self.run_hook("UserPromptSubmit", self.wake())
-        text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("text of a1", text)
-        self.assertIn("text of a3", text)
-        self.assertNotIn("text of a2", text)  # someone else's
-        self.assertNotIn("text of a4", text)  # its own
-        self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
-        self.assertEqual(an.identity(), (WMFB, "world-model FB"))
-
-    def test_threads_get_urgent_items_and_replies_to_them(self) -> None:
-        self.board = board(item("n1", [WMFB]), item("u1", [WMFB], urgent=True), item("r1", [WMFB]), item("r2", [WMFB]))
-        self.board["items"]["r1"]["thread"] = "cmsg_T1"
-        self.board["items"]["r2"]["thread"] = "cmsg_T2"
-        text = self.run_hook("UserPromptSubmit", self.wake(thread="cmsg_T1"))["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("text of u1", text)
-        self.assertIn("text of r1", text)
-        self.assertNotIn("text of n1", text)  # the coordinator's to pass on
-        self.assertNotIn("text of r2", text)  # another thread's reply
-        self.assertEqual(an.my_thread(), "cmsg_T1")
-
-    def test_roles_come_from_the_wake(self) -> None:
-        self.assertEqual(an.learn_role(self.wake()), ("coordinator", None))
-        self.assertEqual(an.learn_role(self.wake(thread="cmsg_T1")), ("thread", "cmsg_T1"))
-        relay = '<wake reason="thread-activity"><project id="x"><thread ts="cmsg_T1"><message>'
-        self.assertEqual(an.learn_role(relay), ("coordinator", None))
-        self.assertEqual(an.learn_role("<coordinator-relay>...</coordinator-relay>"), (None, None))
-
-    def test_tool_calls_deliver_only_urgent(self) -> None:
-        self.as_project(WMFB, role="coordinator")
-        self.board = board(item("n1", [WMFB]), item("u1", [WMFB], urgent=True))
-        text = self.run_hook("PostToolUse")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("URGENT", text)
-        self.assertNotIn("text of n1", text)
-        self.assertIn("text of n1", self.run_hook("UserPromptSubmit", "")["hookSpecificOutput"]["additionalContext"])
-
-    def test_nothing_new_prints_nothing(self) -> None:
-        self.as_project(WMFB)
-        self.assertIsNone(self.run_hook("PostToolUse"))
-        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)))
-        self.assertIsNone(self.run_hook("UserPromptSubmit", ""))
-
-    def test_unknown_sessions_get_only_urgent_all_items(self) -> None:
-        self.board = board(item("a1", [WMFB], urgent=True), item("a3", ["all"]), item("a4", ["all"], urgent=True))
-        text = self.run_hook("UserPromptSubmit", "no wake tag")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("text of a4", text)
-        self.assertNotIn("text of a1", text)
-        self.assertNotIn("text of a3", text)
-
-    def test_a_wake_name_renames_but_a_thread_start_name_does_not(self) -> None:
-        self.run_hook("UserPromptSubmit", self.wake(WMFB, "world-model FB v2"))
-        record, subject = self.mail[-1]
-        self.assertEqual((record["kind"], record["id"], record["name"]), ("project", WMFB, "world-model FB v2"))
-        self.assertEqual(subject, "project rename world-model FB -> world-model FB v2")
-        n = len(self.mail)
-        self.run_hook("UserPromptSubmit", 'Project: "SuperMimic" (id: chan_01WorldModelFBxxxxxxxx)')
-        self.assertEqual(len(self.mail), n)
-
-    def test_a_broken_board_stays_silent(self) -> None:
-        for err in (an.AnnounceError("down"), ValueError("html page"), KeyError("access_token")):
-            an.load_board.side_effect = err
-            self.assertIsNone(self.run_hook("UserPromptSubmit", self.wake()))
-            self.assertIsNone(an.check_verb("run"))
-
-    def test_expired_items_are_archived_once_an_hour(self) -> None:
-        self.as_project(WMFB)
-        self.board = board(item("old", [WMFB], age=dt.timedelta(days=2)), item("new", [WMFB]))
-        self.run_hook("PostToolUse")
-        self.assertEqual(self.archived, [["m-old"]])
-        self.run_hook("PostToolUse")
-        self.assertEqual(len(self.archived), 1)
-
-
-class TestBlocking(Base):
-    def test_blocks_until_acked_or_timed_out(self) -> None:
-        self.as_project(WMFB)
-        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
-        self.assertIn("blocked by an announcement", an.check_verb("run"))
-        self.assertIsNone(an.check_verb("test"))
-        self.assertIsNone(an.check_verb("announce"))
-        self.board["acks"] = [f"b1/{WMFB}"]
-        self.assertIsNone(an.check_verb("run"))
-        self.board = board(
-            item("b2", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30), age=dt.timedelta(hours=1))
-        )
-        self.assertIsNone(an.check_verb("run"))
-
-    def test_other_projects_and_unknown_callers_are_not_blocked(self) -> None:
-        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
-        self.assertIsNone(an.check_verb("run"))
-        self.as_project(BFM)
-        self.assertIsNone(an.check_verb("run"))
-
-    def test_ack_writes_one_marker(self) -> None:
-        self.as_project(WMFB, "world-model FB")
-        self.board = board(item("b1", [WMFB], block=["run"], block_for=dt.timedelta(minutes=30)))
-        an.ack(argparse.Namespace(id="b1"))
-        record, subject = self.mail[-1]
-        self.assertEqual((record["kind"], record["item"], record["by"]), ("ack", "b1", WMFB))
-        self.assertEqual(subject, "ack b1 by world-model FB")
-
-
 class TestInbox(Base):
-    """A coordinator has no hook, so it checks its inbox each turn with --project and acks what it has acted on."""
+    """A Mailbox thread waits on the project's inbox with watch and acks each item it has posted."""
 
     def inbox(self, project: str | None = "infra") -> str:
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -377,12 +219,12 @@ class TestInbox(Base):
             an.watch(an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "3h"]))
 
     def test_send_warns_when_the_receiver_has_no_live_mailbox(self) -> None:
-        self.as_project(INFRA, "infra")
+        self.as_project(INFRA)
         stale = an.stamp(an.now() - dt.timedelta(hours=3))
         self.board["projects"] = {**PROJECTS, WMFB: {"name": "world-model FB", "alive": stale}}
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             an.send(an.parser().parse_args(["--to", "world-model FB", "hi"]))
-        self.assertIn("world-model FB has no live mailbox", out.getvalue())
+        self.assertIn("world-model FB has no live Mailbox thread", out.getvalue())
 
     def test_watch_times_out_with_code_3(self) -> None:
         args = an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "1m"])
@@ -396,12 +238,39 @@ class TestInbox(Base):
             an.watch(args)
         self.assertEqual(stop.exception.code, 3)
 
+    def test_watch_registers_its_name_and_archives_expired_items(self) -> None:
+        self.board = board(item("old", [INFRA], frm=WMFB, age=dt.timedelta(days=2)), item("i1", [INFRA], frm=WMFB))
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            an.watch(an._subparser("watch").parse_args(["--project", INFRA, "--name", "infra v2"]))
+            an.watch(an._subparser("watch").parse_args(["--project", INFRA, "--name", "infra v2"]))
+        record, subject = self.mail[0]
+        self.assertEqual((record["kind"], record["name"]), ("project", "infra v2"))
+        self.assertEqual(subject, "project rename infra -> infra v2")
+        self.assertEqual([r["kind"] for r, _ in self.mail].count("project"), 1)
+        self.assertEqual(self.archived, [["m-old"]])  # once an hour per machine
+
+    def test_ack_writes_one_marker(self) -> None:
+        self.as_project(WMFB)
+        self.board = board(item("b1", [WMFB]))
+        an.ack(argparse.Namespace(id="b1"))
+        record, subject = self.mail[-1]
+        self.assertEqual((record["kind"], record["item"], record["by"]), ("ack", "b1", WMFB))
+        self.assertEqual(subject, "ack b1 by world-model FB")
+
     def test_reply_acks_the_item(self) -> None:
         self.board = board(item("i1", [INFRA], frm=WMFB))
         args = an._subparser("reply").parse_args(["i1", "--project", "infra", "done"])
         an.reply(args)
         kinds = [(r["kind"], r.get("from"), r.get("by")) for r, _ in self.mail]
         self.assertEqual(kinds, [("item", INFRA, None), ("ack", None, INFRA)])
+
+
+class TestOldHook(Base):
+    def test_a_leftover_hook_entry_prints_nothing_and_succeeds(self) -> None:
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            an.main(["hook"])
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(self.mail, [])
 
 
 class TestBoard(unittest.TestCase):
@@ -472,27 +341,6 @@ class TestBoard(unittest.TestCase):
             an._write_json(Path(tmp) / "board.json", {"fetched": 0, "records": {"m0": old, "m1": new}})
             with mock.patch.object(an, "_list_ids", return_value=[]):
                 self.assertEqual(an.load_board()["acks"], [f"a1/{BFM}"])
-
-
-class TestInstallHook(Base):
-    def test_a_broken_settings_file_is_left_alone(self) -> None:
-        path = Path(self.tmp.name) / "settings.json"
-        path.write_text('{"model": "x",}')
-        with self.assertRaisesRegex(an.AnnounceError, "doesn't parse"):
-            an.install_hook(argparse.Namespace(settings=str(path)))
-        self.assertEqual(path.read_text(), '{"model": "x",}')
-
-    def test_idempotent_and_keeps_other_hooks(self) -> None:
-        path = Path(self.tmp.name) / "settings.json"
-        other = {"type": "command", "command": "echo other"}
-        path.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [other]}]}, "model": "x"}))
-        for _ in range(2):
-            an.install_hook(argparse.Namespace(settings=str(path)))
-        s = json.loads(path.read_text())
-        self.assertEqual(s["model"], "x")
-        self.assertEqual(len(s["hooks"]["UserPromptSubmit"]), 1)
-        self.assertEqual(s["hooks"]["PostToolUse"][0]["hooks"], [other])
-        self.assertEqual(len(s["hooks"]["PostToolUse"]), 2)
 
 
 if __name__ == "__main__":

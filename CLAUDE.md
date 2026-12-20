@@ -193,17 +193,14 @@ approves, which machine runs the tests and how it is capped) go in `CLAUDE.local
 
 ## Announcements between projects
 
-- Announcements go coordinator to coordinator: `pls announce --to "<project name>" "<text>"` reaches that project's
-  coordinator at its next turn, and the coordinator passes it to the threads it concerns. No hook is sure to run in a
-  coordinator, so it checks `pls-announce inbox --project <id>` each turn and acks what it has acted on.
-  `--urgent --why "<what breaks>"` also reaches every running thread there, mid-turn; `--block run,stage --block-for
-  1h` makes those verbs refuse for that project until it acks or the hour passes. `pls announce --help`.
-- Implementation details go thread to thread: `pls announce reply <id> "<text>"` reaches the thread that sent the item
-  (and its coordinator); a reply also acks the item. Coordinators have no checkout and run `pls-announce`.
-- **Urgent** means: if the receiver keeps working before reading it, something breaks or is wasted (data a run reads
-  is changing, a shared resource goes down, a merge breaks a command they use now). Everything else is normal; don't
-  under-use it either. Ack an urgent item once your project has acted on it (`pls announce ack <id>`).
-- A session learns its project, and whether it is a coordinator or a thread, from its wakes; a Remote Control session can't, so its instructions start with
-  `PLS_PROJECT=<project id>` (the `chan_...` id) to get urgent items and blocks there.
+- `pls announce --to "<project name>" "<text>"` sends to another project. Each project keeps a "Mailbox" thread whose
+  Remote Control session on hcrl2 runs `pls announce watch --project <id>` in the background and posts every item in
+  its thread, where the coordinator acts on it or passes it to the threads it concerns. `pls announce --help`.
+- Answer an item with `pls announce reply <id> "<text>"` (it also acks it); ack one your project has acted on with
+  `pls announce ack <id>`. `pls announce projects` shows which projects' Mailboxes are live.
+- **Urgent** (`--urgent --why "<what breaks>"`) means: if the receiver keeps working before reading it, something
+  breaks or is wasted (data a run reads is changing, a shared resource goes down, a merge breaks a command they use
+  now). Everything else is normal; don't under-use it either.
+- A session names its project with `PLS_PROJECT=<project id>` (the `chan_...` id) or `--project`/`--from`.
 - Items live in a dedicated Gmail inbox (the readable board, `pls announce log`); a machine needs its credentials
-  (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`) and the hook (`pls announce install-hook`).
+  (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`).
