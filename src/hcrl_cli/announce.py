@@ -644,7 +644,10 @@ def watch(args: argparse.Namespace) -> None:
         raise AnnounceError(f"[announce] --timeout is at most {_fmt(MAILBOX_BEAT)}, so the heartbeat stays fresh")
     end = time.time() + timeout.total_seconds()
     if args.name:
-        register(pid, args.name)
+        try:
+            register(pid, args.name)
+        except AnnounceError as e:  # a name can wait for the next arm; the mailbox can't
+            print(e, file=sys.stderr, flush=True)
     board = load_board(max_age=0)
     _beat(board, pid)
     _cleanup(board)
