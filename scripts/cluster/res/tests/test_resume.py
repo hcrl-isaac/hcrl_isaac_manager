@@ -203,6 +203,12 @@ class ReplacementTest(StateTest):
                 self.assertEqual(resume.wait_running(_stage().t, "105901", "Kick", sleep=lambda s: None), "c102-007")
                 self.assertIn("-P", next(c for c in answers["calls"] if "sacct" in c).split())
 
+    def test_a_run_marked_resumed_ends_the_wait(self) -> None:
+        polls = iter([False, False, True])
+        with mock.patch.object(resume, "_login", lambda t, cmd, timeout=60: "PENDING|(None)|Priority"):
+            node = resume.wait_running(_stage().t, "105901", "Kick", sleep=lambda s: None, given_up=lambda: next(polls))
+        self.assertEqual(node, "")
+
     def test_a_hold_sacct_says_ended_ends_the_wait(self) -> None:
         with (
             mock.patch.object(
@@ -470,6 +476,18 @@ class AfterCutTest(StateTest):
         [row] = self.events()
         self.assertEqual((row["kind"], row["new_job"]), ("resume_refused", "105901"))
 
+    def test_a_run_resumed_by_hand_while_its_hold_queued_is_not_relaunched(self) -> None:
+        def resumed_meanwhile(t: ev.Target, job: str, holder: str, given_up: object = None, **k: object) -> str:
+            with mock.patch.object(resume.ls, "locked_state", lambda: MarkResumedTest.leases()):
+                resume.mark_resumed(["abc"], "Kick", "/w/hand")
+            self.assertTrue(given_up(), "the wait ends")
+            return ""
+
+        new, launched = self.run_cut(wait=resumed_meanwhile)
+        self.assertEqual((new, launched), (None, []))
+        self.assertEqual([e["kind"] for e in self.events()], ["resumed_by_hand", "resume_refused"])
+        self.assertEqual(resume.pending_stages("Kick", [POOL]), [])
+
     def test_a_resume_is_pending_while_it_runs_and_cleared_after(self) -> None:
         seen = []
 
@@ -719,6 +737,68 @@ class OwnCardTest(StateTest):
         cards = [self.card("c103-020", 2, "107936")]
         self.assertEqual(self.lookup(cards, [("Other", "GPU-c103-020-2")])["Kick"], "")
         self.assertEqual(self.lookup(cards, [("Kick", "GPU-c103-020-2")])["Kick"], "c103-020:107936:2")
+
+
+class MarkResumedTest(StateTest):
+    def setUp(self) -> None:
+        super().setUp()
+        p = mock.patch.object(resume.ls, "locked_state", lambda: self.leases())
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def leases(*held: object) -> mock.MagicMock:
+        return mock.MagicMock(__enter__=lambda s: (list(held), []))
+
+    def cut(self, name: str, job: str = "100", holder: str = "Kick") -> None:
+        with resume._locked() as table:
+            table["pending"][f"/w/artifacts/res-eval/{name}"] = {"holder": holder, "pool": "horizon",
+                                                                 "host": "c101-001", "gpu": 2, "job": job, "uuid": "",
+                                                                 "pid": 0, "failed": "105901"}  # fmt: skip
+            table["holds"][f"{job}:{holder}"] = "105901"
+
+    def test_a_run_resumed_by_hand_leaves_the_table_and_its_unneeded_hold_is_named(self) -> None:
+        self.cut("abc")
+        self.assertEqual([d for d, _ in resume.cut_runs("Kick")], ["/w/artifacts/res-eval/abc"])
+        self.assertEqual(resume.mark_resumed(["abc"], "Kick", "/w/hand"), [("horizon", "105901")])
+        self.assertEqual(resume.pending_stages("Kick", [POOL]), [], "no later watch adopts it")
+        self.assertEqual(resume.claim(_stage(), "Kick"), "already resumed as /w/hand")
+        with resume._locked() as table:
+            self.assertEqual(table["holds"], {"100:Kick": "105901"}, "a sibling still to be claimed joins it")
+        [row] = self.events()
+        self.assertEqual((row["kind"], row["stage"], row["new_stage"]),
+                         ("resumed_by_hand", "/w/artifacts/res-eval/abc", "/w/hand"))  # fmt: skip
+
+    def test_a_hold_another_cut_run_still_waits_on_is_kept(self) -> None:
+        self.cut("abc")
+        self.cut("def")
+        self.assertEqual(resume.mark_resumed(["/w/artifacts/res-eval/abc"], "Kick"), [])
+        self.assertEqual(resume.claim(_stage(), "Kick"), f"already resumed as {resume.BY_HAND}")
+        self.assertEqual([d for d, _ in resume.cut_runs("Kick")], ["/w/artifacts/res-eval/def"])
+        with resume._locked() as table:
+            self.assertEqual(table["holds"], {"100:Kick": "105901"})
+
+    def test_a_hold_a_resumed_sibling_runs_on_is_not_named_for_dropping(self) -> None:
+        self.cut("abc")
+        with mock.patch.object(resume.ls, "locked_state", lambda: self.leases(mock.Mock(job="105901"))):
+            self.assertEqual(resume.mark_resumed(["abc"], "Kick"), [])
+
+    def test_a_run_marked_resumed_before_its_relaunch_is_not_relaunched(self) -> None:
+        resume._mark_resumed(_stage().dir, resume.BY_HAND)
+        with mock.patch.object(resume.move, "pin_code", side_effect=AssertionError("pinned")), mock.patch("sys.stderr"):
+            self.assertIsNone(
+                resume._pinned(_stage(), "Kick", "l", {}, 0, ([], "", []), ("", 0, 0), 0, "1", "", 1, True)
+            )
+
+    def test_an_unknown_ambiguous_or_others_run_is_refused(self) -> None:
+        self.cut("abc", holder="Other")
+        self.cut("abc2/abc", job="101")
+        for stages, why in ((["zzz"], "no cut run"), (["abc"], "pass its full dir"),
+                            (["/w/artifacts/res-eval/abc"], "is Other's")):  # fmt: skip
+            with self.subTest(why), self.assertRaisesRegex(SystemExit, why):
+                resume.mark_resumed(stages, "Kick")
+        with resume._locked() as table:
+            self.assertEqual((len(table["pending"]), table["resumed"]), (2, {}), "nothing recorded on a refusal")
 
 
 class ClaimTest(StateTest):
