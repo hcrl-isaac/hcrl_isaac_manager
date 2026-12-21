@@ -172,7 +172,7 @@ def mark_resumed(stage_ids: list[str], holder: str, new: str = "") -> list[tuple
         new: The stage that continues them ("" when none does, or it is unknown).
 
     Returns:
-        (cluster, job) of each replacement hold that no other cut run of ``holder``'s waits on and no lease runs on.
+        (cluster, job) of each replacement hold no cut run in the table waits on and no lease runs on yet.
     """
     with ls.locked_state() as (store, _):
         leased = {str(x.job) for x in store}
@@ -199,9 +199,9 @@ def mark_resumed(stage_ids: list[str], holder: str, new: str = "") -> list[tuple
         waiting = {str(r["job"]) for r in table["pending"].values() if r["holder"] == holder}
         unused = []
         for job, pool in cut.items():
+            # kept: a sibling run whose watch has not claimed it yet still joins this hold
             rid = table["holds"].get(f"{job}:{holder}")
-            if rid and job not in waiting and rid not in leased:  # a run already resumed there keeps it in use
-                table["holds"].pop(f"{job}:{holder}")
+            if rid and job not in waiting and rid not in leased:
                 unused.append((pool, rid))
     return unused
 
@@ -687,6 +687,9 @@ def _pinned(
     own_hold: bool,
 ) -> ev.Stage | None:
     """Relaunch from the run's recorded code, pinned for the relaunch and its recorder."""
+    if done_as := _resumed_as(stage.dir):
+        print(f"[resume] {label}: not relaunched: marked resumed ({done_as})", file=sys.stderr)
+        return None
     try:  # sibling runs cut in the same second each need their own set name
         tag = f"resume-{stage.t.job}-{Path(stage.dir).name}-{int(time.time())}"
         wt, made = move.pin_code(stage, tag)
@@ -725,6 +728,8 @@ def _relaunch(
     kept = [*move.drop_card_selection(_drop_holder(opts)), *(["--wt", wt] if wt else [])]
     argv = [*kept, *where, "--holder", holder]
     argv += ["--detach", "--no-watch", script, "--", *move.keep_physics(move.drop_resume(args), url), *resume]
+    if _resumed(stage.dir):  # marked resumed by hand while its code was pinned
+        return None
     out = subprocess.run([sys.executable, ev.__file__, *argv], capture_output=True, text=True)
     sys.stderr.write(out.stderr)
     found = move.STARTED.findall(out.stderr)

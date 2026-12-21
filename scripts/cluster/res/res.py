@@ -1066,8 +1066,8 @@ def main() -> None:
                 print(f"{d}  cut by hold {row['job']} on {row['pool']}, card {row['host']}:{row['gpu']}{hold}")
             return
         for pool, job in resume.mark_resumed(args.stage, args.holder, args.new):
-            print(f"[res] replacement hold {job} on {pool} now waits for no run of {args.holder}'s;"
-                  f" `pls res drop --on {pool} {job}` releases it")  # fmt: skip
+            print(f"[res] replacement hold {job} on {pool} runs no run and no watch waits on it; unless another run"
+                  f" it cut is still to be resumed, `pls res drop --on {pool} {job}` releases it")  # fmt: skip
         print(f"[res] {len(args.stage)} cut run(s) of {args.holder} marked resumed; no watch resumes them again")
         return
     if args.cmd == "own":

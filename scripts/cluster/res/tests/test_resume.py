@@ -764,7 +764,7 @@ class MarkResumedTest(StateTest):
         self.assertEqual(resume.pending_stages("Kick", [POOL]), [], "no later watch adopts it")
         self.assertEqual(resume.claim(_stage(), "Kick"), "already resumed as /w/hand")
         with resume._locked() as table:
-            self.assertEqual(table["holds"], {}, "a later cut queues its own hold")
+            self.assertEqual(table["holds"], {"100:Kick": "105901"}, "a sibling still to be claimed joins it")
         [row] = self.events()
         self.assertEqual((row["kind"], row["stage"], row["new_stage"]),
                          ("resumed_by_hand", "/w/artifacts/res-eval/abc", "/w/hand"))  # fmt: skip
@@ -782,6 +782,13 @@ class MarkResumedTest(StateTest):
         self.cut("abc")
         with mock.patch.object(resume.ls, "locked_state", lambda: self.leases(mock.Mock(job="105901"))):
             self.assertEqual(resume.mark_resumed(["abc"], "Kick"), [])
+
+    def test_a_run_marked_resumed_before_its_relaunch_is_not_relaunched(self) -> None:
+        resume._mark_resumed(_stage().dir, resume.BY_HAND)
+        with mock.patch.object(resume.move, "pin_code", side_effect=AssertionError("pinned")), mock.patch("sys.stderr"):
+            self.assertIsNone(
+                resume._pinned(_stage(), "Kick", "l", {}, 0, ([], "", []), ("", 0, 0), 0, "1", "", 1, True)
+            )
 
     def test_an_unknown_ambiguous_or_others_run_is_refused(self) -> None:
         self.cut("abc", holder="Other")
