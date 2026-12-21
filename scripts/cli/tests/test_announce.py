@@ -227,6 +227,19 @@ class TestInbox(Base):
             an.send(an.parser().parse_args(["--to", "world-model FB", "hi"]))
         self.assertIn("world-model FB has no live Mailbox thread", out.getvalue())
 
+    def test_watch_stops_on_a_refused_sign_in(self) -> None:
+        calls = []
+
+        def board(max_age: float = an.REFRESH_S) -> dict:
+            calls.append(1)
+            if len(calls) > 1:
+                raise an.AnnounceError(f"HTTP 401\n{an.REAUTH}")
+            return self.board
+
+        an.load_board.side_effect = board
+        with mock.patch.object(an.time, "sleep"), self.assertRaisesRegex(an.AnnounceError, "pls announce auth"):
+            an.watch(an._subparser("watch").parse_args(["--project", INFRA]))
+
     def test_watch_times_out_with_code_3(self) -> None:
         args = an._subparser("watch").parse_args(["--project", INFRA, "--timeout", "1m"])
         clock = iter([0.0, 30.0, 61.0])
@@ -327,6 +340,34 @@ class TestAuth(Base):
             an.auth(an._subparser("auth").parse_args([]))
         browser.assert_not_called()  # no screen: a console browser would take the terminal
         self.assertEqual(forms[0]["code"], "c2")
+
+
+class TestRefusedSignIn(unittest.TestCase):
+    def test_a_revoked_grant_or_a_401_says_to_sign_in_again(self) -> None:
+        creds = {"client_id": "c", "client_secret": "s", "refresh_token": "r"}
+        grant = an.AnnounceError('[announce] POST token: HTTP 400 b\'{"error": "invalid_grant"}\'')
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(an, "CACHE", Path(tmp)):
+            with (
+                mock.patch.object(an, "credentials", return_value=creds),
+                mock.patch.object(an, "_http", side_effect=grant),
+                self.assertRaisesRegex(an.AnnounceError, "pls announce auth"),
+            ):
+                an.access_token()
+            token = Path(tmp) / "token.json"
+            an._write_json(token, {"token": "t", "expires": an.time.time() + 3600})
+            with (
+                mock.patch.object(an, "_http", side_effect=an.AnnounceError("[announce] GET x: HTTP 401 b''")),
+                self.assertRaisesRegex(an.AnnounceError, "pls announce auth"),
+            ):
+                an.gmail("profile")
+            self.assertFalse(token.exists())
+            with (
+                mock.patch.object(an, "_http", side_effect=an.AnnounceError("[announce] GET x: HTTP 500 b''")),
+                mock.patch.object(an, "access_token", return_value="t"),
+                self.assertRaises(an.AnnounceError) as other,
+            ):
+                an.gmail("profile")
+            self.assertNotIn("pls announce auth", str(other.exception))
 
 
 class TestOldHook(Base):
