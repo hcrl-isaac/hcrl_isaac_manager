@@ -153,6 +153,59 @@ def adopt(on: str, stage_ids: list[str], holder: str, pools: list, job: str = ""
     return out
 
 
+def cut_runs(holder: str) -> list[tuple[str, dict]]:
+    """``holder``'s cut runs in the resume table, as (stage dir, row with its replacement ``hold``), by cut hold."""
+    with _locked() as table:
+        rows = [(d, {**r, "hold": table["holds"].get(f"{r['job']}:{holder}") or r.get("failed") or ""})
+                for d, r in table["pending"].items() if r["holder"] == holder]  # fmt: skip
+    return sorted(rows, key=lambda x: str(x[1]["job"]))
+
+
+BY_HAND = "by hand"  # the resumed record of a run its holder resumed (or gave up) outside a watch
+
+
+def mark_resumed(stage_ids: list[str], holder: str, new: str = "") -> list[tuple[str, str]]:
+    """Record ``holder``'s cut runs as resumed outside a watch, so no watch adopts or relaunches them again.
+
+    Args:
+        stage_ids: The cut runs' stage dirs, or (for runs in the resume table) their last components.
+        new: The stage that continues them ("" when none does, or it is unknown).
+
+    Returns:
+        (cluster, job) of each replacement hold that no other cut run of ``holder``'s waits on and no lease runs on.
+    """
+    with ls.locked_state() as (store, _):
+        leased = {str(x.job) for x in store}
+    with _locked() as table:
+        dirs = []
+        for sid in stage_ids:
+            name = sid.rstrip("/").rsplit("/", 1)[-1]
+            full = sid.startswith("/")
+            rows = [d for d in table["pending"] if (d == sid.rstrip("/") if full else d.endswith("/" + name))]
+            if len(rows) > 1:
+                sys.exit(f"[resume] stage {name} names {len(rows)} cut runs ({', '.join(rows)}): pass its full dir")
+            if not rows and not full:
+                sys.exit(f"[resume] no cut run in the resume table is stage {name}: pass its full stage dir")
+            d = rows[0] if rows else sid.rstrip("/")
+            if (owner := (table["pending"].get(d) or {}).get("holder", holder)) != holder:
+                sys.exit(f"[resume] stage {name} is {owner}'s cut run, not {holder}'s")
+            dirs.append(d)
+        cut = {}
+        for d in dirs:
+            table["resumed"][d] = new or BY_HAND
+            if row := table["pending"].pop(d, None):
+                cut[str(row["job"])] = row["pool"]
+            event(kind="resumed_by_hand", stage=d, new_stage=new, holder=holder)
+        waiting = {str(r["job"]) for r in table["pending"].values() if r["holder"] == holder}
+        unused = []
+        for job, pool in cut.items():
+            rid = table["holds"].get(f"{job}:{holder}")
+            if rid and job not in waiting and rid not in leased:  # a run already resumed there keeps it in use
+                table["holds"].pop(f"{job}:{holder}")
+                unused.append((pool, rid))
+    return unused
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -389,8 +442,13 @@ def free_own_card(
 
 
 def _resumed(stage_dir: str) -> bool:
+    return bool(_resumed_as(stage_dir))
+
+
+def _resumed_as(stage_dir: str) -> str:
+    """The stage that continues ``stage_dir``'s run (or ``BY_HAND``); "" while it is not resumed."""
     with _locked() as table:
-        return stage_dir in table["resumed"]
+        return str(table["resumed"].get(stage_dir) or "")
 
 
 def forget(cut_job: str, holder: str) -> None:
@@ -408,14 +466,21 @@ class Freed(Exception):  # noqa: N818 (a signal that ends a wait, not an error)
 
 
 def wait_running(
-    t: ev.Target, job: str, holder: str, sleep: Callable = time.sleep, freed: Callable[[], str] | None = None
+    t: ev.Target,
+    job: str,
+    holder: str,
+    sleep: Callable = time.sleep,
+    freed: Callable[[], str] | None = None,
+    given_up: Callable[[], bool] | None = None,
 ) -> str:
-    """The node of ``job`` once it runs; notes a long queue once, and exits if the job ends without running.
+    """The node of ``job`` once it runs ("" once ``given_up``); notes a long queue once, exits if the job ends unrun.
 
     Every ``FREED_POLLS`` polls it asks ``freed`` for a card that is free now, and raises :class:`Freed` with it.
     """
     start, noted, polls = time.monotonic(), False, 0
     while True:
+        if given_up is not None and given_up():
+            return ""
         out = _login(t, f"squeue -j {shlex.quote(job)} -h -o '%T|%N|%r'").strip()
         state, node, reason = ([*out.split("|"), "", ""])[:3] if out else ("", "", "")
         if state == "RUNNING" and node:
@@ -563,7 +628,8 @@ def _resume(
     try:
         while True:
             try:
-                node = wait_running(stage.t, new_job, holder, freed=freed if gpus == 1 else None)
+                node = wait_running(stage.t, new_job, holder, freed=freed if gpus == 1 else None,
+                                    given_up=lambda: _resumed(stage.dir))  # fmt: skip
                 break
             except Freed as f:  # a card free now beats the hold still queued
                 card = str(f)
@@ -582,6 +648,12 @@ def _resume(
         event(kind="resume_failed", label=label, holder=holder, cut_job=stage.t.job, new_job=new_job, why=str(e))
         print(f"{e}; `pls run --watch --holder {holder}` on the run queues a fresh one", file=sys.stderr)
         _failed(stage, holder, label, str(e), rec, replacement_hold=new_job)
+        return None
+    # a run its holder resumed by hand while the hold queued (`pls res resumed`) is not relaunched again
+    if done_as := _resumed_as(stage.dir):
+        print(f"[resume] {label}: not resumed: marked resumed ({done_as}) while hold {new_job} queued",
+              file=sys.stderr)  # fmt: skip
+        event(kind="resume_refused", label=label, holder=holder, new_job=new_job, why=f"resumed {done_as}")
         return None
     # a hold can queue for hours: a run stopped meanwhile (`pls run --stop`) stays stopped
     if move.read_stage(stage, "stop") is not None:

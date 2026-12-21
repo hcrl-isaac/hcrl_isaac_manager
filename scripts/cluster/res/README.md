@@ -34,6 +34,7 @@ pls res leases                                                          # list (
 pls res release <id|host:gpu|host:job:gpu> --holder "<holder>"         # --force for someone else's
 pls res transfer <id|host:gpu> --holder "<you>" --to "<holder>"        # hand a lease over (--force: not yours)
 pls res own <hold job> --pool <cluster> --holder "<you>"                 # record a hold as yours: auto-resume takes its free cards
+pls res resumed <stage id> --holder "<you>" [--as <new stage>]           # a cut run you resumed by hand: no watch resumes it again
 pls res open <id|host:gpu> --holder "<you>" [--close]                    # let other holders --share it beside your runs
 pls res extend <id|host:gpu> --holder "<you>" --for 30h                # a new time box from now (none: no box)
 pls res claim gpub065:0 --adopt --run ni2cb9af --holder "<holder>"     # take over a busy card's running run
@@ -204,7 +205,10 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   dead watch left unfinished (it rejoins the same replacement hold). A failed relaunch leaves its replacement held and
   says how to drop it (`pls res drop --on <cluster> <job>`), and the run stays for the next `pls run --watch`. A cut
   run no watch resumes any more goes back with `pls run --watch --adopt <stage id> ... --on <cluster> --holder <you>`
-  (its cut hold from `pls res events`, or `--job`), which resumes and watches only those runs. `pls res events [--follow]` prints every replacement hold
+  (its cut hold from `pls res events`, or `--job`), which resumes and watches only those runs. A cut run resumed by hand, or given up, leaves the resume table with
+  `pls res resumed <stage id> ... [--as <new stage>] --holder <you>` (no stage id lists the ones a watch would still
+  resume): no watch adopts it again, a watch waiting on its replacement hold stands down, and a replacement no other
+  cut run waits on is named with its `pls res drop` command. `pls res events [--follow]` prints every replacement hold
   and resume as JSON lines.
 - A watch never resumes a run another stage already continues (its recorded launch `--load_run`s the cut run's W&B
   run, as a resume by hand does); `--adopt` refuses such a run too.

@@ -1032,6 +1032,15 @@ def main() -> None:
     ow.add_argument("--pool", required=True, help="the cluster the hold runs on")
     ow.add_argument("--holder", required=True, help="your holder name (your project, or project/thread)")
     ow.add_argument("--force", action="store_true", help="take over a hold recorded as another holder's")
+    rs = sub.add_parser(
+        "resumed",
+        help="record cut runs as resumed by hand (or given up), so no `pls run --watch` resumes them again",
+    )
+    rs.add_argument(
+        "stage", nargs="*", help="the cut runs' stage ids or dirs (none: list the ones a watch would resume)"
+    )
+    rs.add_argument("--as", dest="new", default="", metavar="STAGE", help="the stage that continues them, if any")
+    rs.add_argument("--holder", required=True, help="your holder name (the cut runs' launch named it)")
     evp = sub.add_parser("events", help="print every resume and replacement hold, one JSON line each")
     evp.add_argument("--follow", action="store_true", help="keep printing new events")
     sub.add_parser("pools", help="list the configured pools")
@@ -1045,6 +1054,21 @@ def main() -> None:
         import resume
 
         resume.print_events(args.follow)
+        return
+    if args.cmd == "resumed":
+        import resume
+
+        if not args.stage:
+            if not (runs := resume.cut_runs(args.holder)):
+                print(f"[res] no cut run of {args.holder}'s waits on a resume")
+            for d, row in runs:
+                hold = f", replacement hold {row['hold']}" if row["hold"] else ""
+                print(f"{d}  cut by hold {row['job']} on {row['pool']}, card {row['host']}:{row['gpu']}{hold}")
+            return
+        for pool, job in resume.mark_resumed(args.stage, args.holder, args.new):
+            print(f"[res] replacement hold {job} on {pool} now waits for no run of {args.holder}'s;"
+                  f" `pls res drop --on {pool} {job}` releases it")  # fmt: skip
+        print(f"[res] {len(args.stage)} cut run(s) of {args.holder} marked resumed; no watch resumes them again")
         return
     if args.cmd == "own":
         import resume
