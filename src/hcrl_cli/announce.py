@@ -16,7 +16,9 @@ import json
 import os
 import re
 import secrets
+import select
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -690,16 +692,29 @@ def projects(args: argparse.Namespace) -> None:
 
 
 def auth(args: argparse.Namespace) -> None:
-    """One-time sign-in to the board's Gmail account on a machine with a browser; saves the refresh token."""
+    """Sign in to the board's Gmail account on a machine with a browser; saves the refresh token.
+
+    The client id and secret default to the saved credentials, so a re-sign-in needs no arguments.
+    """
+    try:
+        saved = credentials()
+    except AnnounceError:
+        saved = {}
+    args.client_id = args.client_id or saved.get("client_id")
+    args.client_secret = args.client_secret or saved.get("client_secret")
+    if not (args.client_id and args.client_secret):
+        raise AnnounceError("[announce] no saved client: pass --client-id and --client-secret the first time")
     state = secrets.token_urlsafe(16)
     got: dict[str, str] = {}
 
     class Catch(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # the stdlib's handler name
-            got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)))
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query))
+            got.update(query)
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"pls announce: signed in, you can close this tab.")
+            done = "code" in query or "error" in query  # an unquoted curl drops everything after the first &
+            self.wfile.write(b"pls announce: got it." if done else b"pls announce: no code in this address; quote it.")
 
         def log_message(self, *a: object) -> None:
             pass
@@ -720,9 +735,19 @@ def auth(args: argparse.Namespace) -> None:
         })
     )
     print(f"[announce] sign in as the board's Gmail account:\n{url}")
-    webbrowser.open(url)
+    if os.environ.get("DISPLAY") or sys.platform == "darwin":
+        webbrowser.open(url)  # over SSH a console browser would take the terminal, so only with a screen
+
+    def serve() -> None:
+        while "code" not in got and "error" not in got:
+            server.handle_request()
+
+    threading.Thread(target=serve, daemon=True).start()
+    print("[announce] if the browser can't reach this machine (SSH), paste the 127.0.0.1 address it ends on here:")
     while "code" not in got and "error" not in got:
-        server.handle_request()
+        ready, _, _ = select.select([sys.stdin], [], [], 0.5)
+        if ready and (line := sys.stdin.readline().strip()):
+            got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(line).query)))
     if got.get("state") != state or "code" not in got:
         raise AnnounceError(f"[announce] sign-in failed: {got.get('error', 'state mismatch')}")
     form = {
@@ -737,6 +762,7 @@ def auth(args: argparse.Namespace) -> None:
         raise AnnounceError("[announce] Google returned no refresh token; remove the app's access and sign in again")
     creds = {"client_id": args.client_id, "client_secret": args.client_secret, "refresh_token": r["refresh_token"]}
     _write_json(CRED_FILE, creds, mode=0o600)
+    (CACHE / "token.json").unlink(missing_ok=True)  # the old token's access token must not outlive it
     print(f"[announce] saved {CRED_FILE}. For cloud threads, add these three secrets to the cloud environment:")
     for k, v in zip(CRED_ENV, creds.values(), strict=True):
         print(f"  {k}={v}")
@@ -754,7 +780,7 @@ USAGE = """usage: pls announce --to PROJECT [--to ...] [--urgent --why WHY] [--e
        pls announce list [--all]      live announcements for your project (--all: every project's, expired too)
        pls announce log [-n N] [--project NAME] [--urgent]   every send and ack, newest first
        pls announce projects          known project names and ids
-       pls announce auth --client-id ID --client-secret S   one-time Gmail sign-in (a machine with a browser)
+       pls announce auth [--client-id ID --client-secret S]   Gmail sign-in (a machine with a browser)
 
 Each project's Mailbox thread runs `watch` in the background and posts every item sent to the project in its
 thread, where the coordinator acts on it or passes it on. `--name` registers the project's name on the board.
@@ -801,8 +827,8 @@ def _subparser(verb: str) -> argparse.ArgumentParser:
         sp.add_argument("--project")
         sp.add_argument("text")
     elif verb == "auth":
-        sp.add_argument("--client-id", required=True)
-        sp.add_argument("--client-secret", required=True)
+        sp.add_argument("--client-id")
+        sp.add_argument("--client-secret")
     return sp
 
 
