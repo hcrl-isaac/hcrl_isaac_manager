@@ -54,6 +54,12 @@ UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 UTC = dt.timezone(dt.timedelta(0))  # not dt.UTC: Mailbox threads run it on hcrl2's system Python 3.10
 
 
+REAUTH = (
+    "[announce] the board's Gmail sign-in was refused (expired or revoked): run `pls announce auth` on hcrl2, then "
+    "update PLS_ANNOUNCE_GMAIL_REFRESH_TOKEN in the cloud environment"
+)
+
+
 class AnnounceError(Exception):
     """A refusal shown to the caller as is."""
 
@@ -187,14 +193,25 @@ def access_token() -> str:
         return cached["token"]
     c = credentials()
     form = {k: c[k] for k in ("client_id", "client_secret", "refresh_token")} | {"grant_type": "refresh_token"}
-    r = _http(TOKEN_URL, "POST", form=form)
+    try:
+        r = _http(TOKEN_URL, "POST", form=form)
+    except AnnounceError as e:
+        if "invalid_grant" in str(e):
+            raise AnnounceError(f"{e}\n{REAUTH}") from e
+        raise
     _write_json(path, {"token": r["access_token"], "expires": time.time() + r.get("expires_in", 3600)}, mode=0o600)
     return r["access_token"]
 
 
 def gmail(path: str, method: str = "GET", body: dict | None = None, **params: Any) -> dict:
     query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""
-    return _http(f"{GMAIL}/{path}{query}", method, body=body, token=access_token())
+    try:
+        return _http(f"{GMAIL}/{path}{query}", method, body=body, token=access_token())
+    except AnnounceError as e:
+        if "HTTP 401" not in str(e):
+            raise
+        (CACHE / "token.json").unlink(missing_ok=True)  # the next call refreshes, or names the revoked grant
+        raise AnnounceError(f"{e}\n{REAUTH}") from e
 
 
 def tagged(address: str, pid: str, name: str) -> str:
@@ -657,6 +674,8 @@ def watch(args: argparse.Namespace) -> None:
         try:
             board = load_board(max_age=0)
         except AnnounceError as e:
+            if REAUTH in str(e):
+                raise  # polling can't recover a refused sign-in; the Mailbox reports it instead
             print(e, file=sys.stderr, flush=True)
         else:
             if items := _unacked(board, pid):
