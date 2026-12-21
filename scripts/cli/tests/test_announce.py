@@ -295,12 +295,38 @@ class TestAuth(Base):
             mock.patch.object(an.webbrowser, "open", side_effect=opened.append),
             mock.patch.object(an.secrets, "token_urlsafe", return_value="st"),
             mock.patch.object(an.http.server, "HTTPServer", side_effect=server),
+            mock.patch.object(an.select, "select", return_value=([], [], [])),
+            mock.patch.dict(os.environ, {"DISPLAY": ":0"}),
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             an.auth(args)
         self.assertIn("client_id=cid", opened[0])
         self.assertEqual([(f["client_id"], f["client_secret"], f["code"]) for f in forms], [("cid", "cs", "c1")])
         self.assertEqual(json.loads(cred.read_text())["refresh_token"], "new")
+
+    def test_a_pasted_address_finishes_the_sign_in(self) -> None:
+        saved = {"client_id": "cid", "client_secret": "cs", "refresh_token": "old"}
+        forms, cred = [], Path(self.tmp.name) / "gmail.json"
+        stdin = io.StringIO("\nhttp://127.0.0.1:1/?state=st&code=c2&scope=x\n")
+        with (
+            mock.patch.object(an, "credentials", return_value=saved),
+            mock.patch.object(an, "CRED_FILE", cred),
+            mock.patch.object(
+                an, "_http", side_effect=lambda *a, form, **k: forms.append(form) or {"refresh_token": "n"}
+            ),
+            mock.patch.object(an.webbrowser, "open") as browser,
+            mock.patch.dict(os.environ, {"DISPLAY": ""}),
+            mock.patch.object(an.sys, "platform", "linux"),
+            mock.patch.object(an.secrets, "token_urlsafe", return_value="st"),
+            mock.patch.object(an.http.server, "HTTPServer", return_value=mock.Mock(server_port=1)),
+            mock.patch.object(an.threading, "Thread"),
+            mock.patch.object(an.select, "select", return_value=([stdin], [], [])),
+            mock.patch.object(an.sys, "stdin", stdin),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            an.auth(an._subparser("auth").parse_args([]))
+        browser.assert_not_called()  # no screen: a console browser would take the terminal
+        self.assertEqual(forms[0]["code"], "c2")
 
 
 class TestOldHook(Base):

@@ -16,7 +16,9 @@ import json
 import os
 import re
 import secrets
+import select
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -707,10 +709,12 @@ def auth(args: argparse.Namespace) -> None:
 
     class Catch(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # the stdlib's handler name
-            got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)))
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query))
+            got.update(query)
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"pls announce: signed in, you can close this tab.")
+            done = "code" in query or "error" in query  # an unquoted curl drops everything after the first &
+            self.wfile.write(b"pls announce: got it." if done else b"pls announce: no code in this address; quote it.")
 
         def log_message(self, *a: object) -> None:
             pass
@@ -731,9 +735,19 @@ def auth(args: argparse.Namespace) -> None:
         })
     )
     print(f"[announce] sign in as the board's Gmail account:\n{url}")
-    webbrowser.open(url)
+    if os.environ.get("DISPLAY") or sys.platform == "darwin":
+        webbrowser.open(url)  # over SSH a console browser would take the terminal, so only with a screen
+
+    def serve() -> None:
+        while "code" not in got and "error" not in got:
+            server.handle_request()
+
+    threading.Thread(target=serve, daemon=True).start()
+    print("[announce] if the browser can't reach this machine (SSH), paste the 127.0.0.1 address it ends on here:")
     while "code" not in got and "error" not in got:
-        server.handle_request()
+        ready, _, _ = select.select([sys.stdin], [], [], 0.5)
+        if ready and (line := sys.stdin.readline().strip()):
+            got.update(dict(urllib.parse.parse_qsl(urllib.parse.urlparse(line).query)))
     if got.get("state") != state or "code" not in got:
         raise AnnounceError(f"[announce] sign-in failed: {got.get('error', 'state mismatch')}")
     form = {
