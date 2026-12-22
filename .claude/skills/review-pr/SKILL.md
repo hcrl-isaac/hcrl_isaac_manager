@@ -14,7 +14,7 @@ Judge the PR from its body, its diff and the code. Don't read the author's sessi
    review the current head and say so. Check that the change does what the body says, and that the body says honestly
    what was not checked.
 2. **Bugs:** run the built-in `/code-review` on the PR.
-3. **Conventions:** apply the `convention-review` skill to this PR alone, through its "Check before reporting" step.
+3. **Conventions:** apply the `convention-review` skill to this PR alone (`<repo>:<branch>`), steps 1 to 3.
    `/code-review` leaves out nits, so read every comment and docstring the diff adds or changes against the charter
    yourself, and report each one that breaks it, however small. Lines the PR doesn't touch are out of scope.
 4. **Post one PR review** (event `COMMENT`) that names the head commit, with two lists:

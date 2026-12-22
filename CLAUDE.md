@@ -183,7 +183,8 @@ go in `CLAUDE.local.md`.
 - **Independent review:** a fresh session that did not write the change, never a fork or subagent of the author's.
   It is given only the PR's URL and head commit: no history of the work, no list of worries, no expected verdict.
   A PR that changes only docs, comments or docstrings can skip it (the author runs `/code-review` and
-  `/convention-review` instead), but not one that changes a `CLAUDE.md` or a skill: sessions follow those.
+  `/convention-review <repo>:<branch>` instead), but not one that changes a `CLAUDE.md` or a skill: sessions follow
+  those.
 - **Reviewing:** run `/review-pr <PR URL> <head sha>`. It runs the built-in `/code-review`, checks the diff's
   comments, docstrings and names against the `convention-review` charter, and posts one PR review with both. The
   reviewer doesn't read the author's session or notes, and never pushes to the branch, approves or merges.
