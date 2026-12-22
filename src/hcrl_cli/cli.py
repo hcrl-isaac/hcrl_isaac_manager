@@ -7,18 +7,12 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 
-from hcrl_cli import announce, infra, launch, proc, workspace
+from hcrl_cli import infra, launch, proc, workspace
 from hcrl_cli.proc import CLOUD_MARKER, ROOT
 from hcrl_cli.sim2real import sim2real
 
 KEEP_CWD = {"sim2real"}  # verbs whose path arguments are relative to the caller, not the manager root
-CLOUD_VERBS = {
-    "test",
-    "test-scripts",
-    "run",
-    "sim2real",
-    "announce",
-}  # what a cloud venv (no Isaac Sim, no compute) can do
+CLOUD_VERBS = {"test", "test-scripts", "run", "sim2real"}  # what a cloud venv (no Isaac Sim, no compute) can do
 CLOUD_RUN_OPTS = ("--on", "--batch", "--stop", "--move", "--watch")  # pls run options that reach compute
 CLOUD_REFUSAL = (
     "[pls] {what} needs a workspace machine with its compute; this cloud container has only the CPU-test profile\n"
@@ -114,7 +108,6 @@ VERBS: dict[str, tuple[str, str, str, Callable[[list[str]], None]]] = {
     "sim2real": ("other", "<cmd> [args]", "hcrl_sim2real: MuJoCo sim/sysid, replay, fits, measure, fetch-model/policy", sim2real),
     "upload-artifacts": ("other", "[args]", "upload managed large-file resources to W&B as artifacts", infra.upload_artifacts),
     "test": ("other", "[<repo>] [--wt <set>] [args]", "a workspace repo's CPU smoke tests (default hcrl_isaaclab), or a worktree set's", _first("repo", workspace.test, "hcrl_isaaclab")),
-    "announce": ("other", "--to P [--urgent --why W] TEXT | reply|ack|inbox|watch|list|log|projects", "announce to other projects (delivered by their Mailbox threads)", announce.main),
     "test-scripts": ("other", "", "the manager's own script tests (stubs only; CI runs these)", _no_args(workspace.test_scripts)),
     "cluster": ("retired", "", "", infra.cluster),
 }  # fmt: skip
