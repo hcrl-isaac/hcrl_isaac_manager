@@ -49,7 +49,7 @@ locked Isaac Lab clone (which owns torch) and installs every workspace package e
 ```bash
 source ~/.bashrc && ilab        # the alias pls setup added: activate ilab, cd to the manager
 python -c "import torch, isaaclab; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_arch_list())"
-pls test hcrl_isaaclab          # CPU smoke; boots Isaac Sim, so it needs the GPU
+pls test hcrl_isaaclab          # CPU smoke; needs the GPU only if Isaac Sim is installed (it boots Kit)
 pls run train --task <id> --num_envs 64 --max_iterations 2 --logger tensorboard --video off
 ```
 

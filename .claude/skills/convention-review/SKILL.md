@@ -20,7 +20,7 @@ Invoke as `/convention-review [repo:branch[:base] ...]`; with no args, discover 
 2. **Docstrings** — one-line summary of what THIS unit does; optional `Args:`/`Returns:` with entries
    ≤2 lines. Never: mechanism narration, other components' behavior, historical defect stories, or
    obvious use-case explanations (e.g. don't explain that `"cpu"` storage fits a bigger buffer in RAM).
-   A single ≤2-line constraint sentence between summary and Args is allowed when a caller MUST know it
+   A single ≤2-line constraint sentence between summary and Args is allowed when a caller must know it
    (data contract, ordering requirement, legality condition). Script module docstrings double as
    `--help`: purpose + usage + outputs, ≤12 lines, no rationale stories.
 3. **Obsolete/superseded** — dead flags, unused cfgs/envs/tools, code superseded elsewhere on the same
@@ -33,13 +33,13 @@ Invoke as `/convention-review [repo:branch[:base] ...]`; with no args, discover 
 
 ## Procedure
 
-1. **Targets**: build the (repo, branch, base) list; review in parallel, APPLY bottom-up.
-2. **Review**: one agent per target reading via git plumbing only — `git diff <base>...<branch>`,
-   `git show <branch>:<file>`. Agents must NEVER checkout/switch/stash in the main trees (live editable
-   installs). Findings are structured: `{repo, branch, file, locator, category: obsolete|style|design,
-   summary, suggested_fix, confidence}`. Review several targets with parallel subagents.
-3. **Verify**: adversarially verify `obsolete` and `design` findings (a skeptic agent tries to refute:
-   is it really unused? is the rename actually scope-correct?). Style findings are judged directly.
+1. **Targets**: build the (repo, branch, base) list. Reviews can run in any order; fixes are applied bottom-up.
+2. **Review**: read through git only: `git diff <base>...<branch>`, `git show <branch>:<file>`. Don't checkout,
+   switch or stash in the main trees: they are live editable installs that running jobs import. Give each finding
+   its repo, branch, file, locator, category (obsolete, style or design), fix and confidence. Review a few small
+   branches yourself; use a subagent per branch only for several large, independent ones, and give it this rule.
+3. **Check before reporting**: an `obsolete` finding needs a grep for its consumers across every workspace repo, and
+   a rename needs its new name to fit everything the unit holds.
 4. **Apply**: mechanical fixes (style, verified-dead code) are committed per branch, bottom-of-stack
    first, then propagated upward (merge the base branch into stacked branches if they must contain the
    fix). Run per-repo checks before each commit: `uvx ruff@<rev from .pre-commit-config.yaml> check` +
