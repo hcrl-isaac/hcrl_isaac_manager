@@ -7,7 +7,7 @@ quickstart; per-cluster READMEs ([Ray](scripts/ray/README.md), [Cluster](scripts
 
 Working with Claude Code: [CLAUDE.md](CLAUDE.md) describes the workspace for a Claude session, and
 `.claude/skills/` holds its procedures (`setup`, `add-compute`, `launch-run`, `new-task`, `own-project`,
-`convention-review`).
+`convention-review`, `review-pr`).
 
 ## Prerequisites
 
