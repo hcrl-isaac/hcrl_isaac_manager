@@ -18,6 +18,7 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 | `launch-run` | any training run past a smoke test |
 | `new-task` | adding a task (env + runner cfg + registration) |
 | `own-project` | your own task repo (outside the org or the catalog), or porting this infra to another codebase |
+| `review-pr` | reviewing a PR you did not write: bugs and conventions, in one posted review |
 | `convention-review` | reviewing a branch against the conventions below |
 
 ## Layout
@@ -181,12 +182,11 @@ go in `CLAUDE.local.md`.
   tests, live runs), and whatever a reader needs to judge the change: the reviewer gets nothing else.
 - **Independent review:** a fresh session that did not write the change, never a fork or subagent of the author's.
   It is given only the PR's URL and head commit: no history of the work, no list of worries, no expected verdict.
-  A PR that changes only docs, comments or docstrings can skip it (the author runs `/code-review` instead), but not
-  one that changes a `CLAUDE.md` or a skill: sessions follow those.
-- **Reviewing:** read the PR body, the diff and the code around it, run `/code-review`, and check that the change does
-  what the body says. Don't read the author's session or notes. Post one PR review (event `COMMENT`) that names the
-  head commit and gives each finding a file, a line and how it fails, or says there are none. Never push to the
-  branch, approve or merge.
+  A PR that changes only docs, comments or docstrings can skip it (the author runs `/code-review` and
+  `/convention-review` instead), but not one that changes a `CLAUDE.md` or a skill: sessions follow those.
+- **Reviewing:** run `/review-pr <PR URL> <head sha>`. It runs the built-in `/code-review`, checks the diff's
+  comments, docstrings and names against the `convention-review` charter, and posts one PR review with both. The
+  reviewer doesn't read the author's session or notes, and never pushes to the branch, approves or merges.
 - **After the review:** the author fixes each finding or replies on the PR with why not, then reruns the checks the
   fixes affect and updates the PR body. The same reviewer checks fixes that change behavior, reading only the new
   commits and replies. A finding still disputed after that goes to the maintainer with both sides.

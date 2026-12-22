@@ -10,6 +10,7 @@ Reviews one or more branches (default: every unmerged branch in
 against the project charter, then applies mechanical fixes and reports design findings for sign-off.
 Invoke as `/convention-review [repo:branch[:base] ...]`; with no args, discover targets via
 `git branch -vv` + open PRs (`gh pr list`) and order them bottom-of-stack first (`gh stack` order).
+Reviewing someone else's PR (`review-pr`), stop after step 3: report the findings, apply nothing.
 
 ## The charter (review lenses)
 
