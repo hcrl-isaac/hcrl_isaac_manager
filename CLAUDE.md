@@ -172,12 +172,26 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 
 ## Reviewing and merging PRs
 
-The author reviews, tests and merges their own PR once a maintainer approves it. Setup-specific details (who
-approves, which machine runs the tests and how it is capped) go in `CLAUDE.local.md`.
+The author tests and merges their own PR; an independent reviewer reviews it, then a maintainer approves it.
+Setup-specific details (who approves, how a reviewer is started, which machine runs the tests and how it is capped)
+go in `CLAUDE.local.md`.
 
-- **Before Ready:** run `/code-review` on your own PR, then the repo's checks (each repo's `CLAUDE.md` names them;
-  this repo: `bash scripts/run_tests.sh`), one suite at a time. The PR body states what was checked and what was
-  not (GPU tests, live runs).
+- **Before review:** open the PR as a draft and run the repo's checks (each repo's `CLAUDE.md` names them; this
+  repo: `bash scripts/run_tests.sh`), one suite at a time. The PR body states what was checked and what was not (GPU
+  tests, live runs), and whatever a reader needs to judge the change: the reviewer gets nothing else.
+- **Independent review:** a fresh session that did not write the change, never a fork or subagent of the author's.
+  It is given only the PR's URL and head commit: no history of the work, no list of worries, no expected verdict.
+  A PR that changes only docs, comments or docstrings can skip it (the author runs `/code-review` instead), but not
+  one that changes a `CLAUDE.md` or a skill: sessions follow those.
+- **Reviewing:** read the PR body, the diff and the code around it, run `/code-review`, and check that the change does
+  what the body says. Don't read the author's session or notes. Post one PR review (event `COMMENT`) that names the
+  head commit and gives each finding a file, a line and how it fails, or says there are none. Never push to the
+  branch, approve or merge.
+- **After the review:** the author fixes each finding or replies on the PR with why not, then reruns the checks the
+  fixes affect and updates the PR body. The same reviewer checks fixes that change behavior, reading only the new
+  commits and replies. A finding still disputed after that goes to the maintainer with both sides.
+- **Ready:** the author marks the PR Ready only once the review, and any check of its fixes, is done. A draft is never
+  approved or merged.
 - **Shared repos (`hcrl_isaaclab`, `robot_rl`):** hcrl_isaaclab's CI also runs the downstream task repos' smokes,
   against their `main`. For a `robot_rl` PR or a cross-repo stack, run `pls test` for each downstream task repo
   locally with the PRs merged into their bases (`--wt <set>`): CI tests each repo against the others' `main`.
