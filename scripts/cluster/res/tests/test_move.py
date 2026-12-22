@@ -29,6 +29,19 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(args[:2], ["--task", "Crab-Agile-v0"])
         self.assertEqual(opts[-2:], ["--wt", "agile"])
 
+    def test_a_recorded_launch_with_the_removed_project_option_still_relaunches(self) -> None:
+        opts, script, args = move.split_launch([
+            "--holder",
+            "S",
+            "--project",
+            "chan_1",
+            "train.py",
+            "--",
+            "--project",
+            "x",
+        ])
+        self.assertEqual((opts, script, args), (["--holder", "S"], "train.py", ["--project", "x"]))
+
     def test_card_selection_wt_and_detach_go_the_rest_stays_in_order(self) -> None:
         opts, _, _ = move.split_launch(LAUNCH)
         self.assertEqual(move.drop_card_selection(opts), ["--holder", "s", "--stall", "45m"])

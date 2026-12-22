@@ -203,18 +203,5 @@ go in `CLAUDE.local.md`.
   branch unless another PR is based on it or a live run stages from it. Never merge into `main` unapproved.
 - **Closing:** a PR closes only on a maintainer's OK, given the reason. Branches of closed PRs are kept.
 - **Announcing:** a shared-repo PR that changes behavior other projects rely on is announced to them when it opens,
-  so they can object before it merges; after a merge, tell only the projects it affects, once.
-
-## Announcements between projects
-
-- `pls announce --to "<project name>" "<text>"` sends to another project. Each project keeps a "Mailbox" thread whose
-  Remote Control session on hcrl2 runs `pls announce watch --project <id>` in the background and posts every item in
-  its thread, where the coordinator acts on it or passes it to the threads it concerns. `pls announce --help`.
-- Answer an item with `pls announce reply <id> "<text>"` (it also acks it); ack one your project has acted on with
-  `pls announce ack <id>`. `pls announce projects` shows which projects' Mailboxes are live.
-- **Urgent** (`--urgent --why "<what breaks>"`) means: if the receiver keeps working before reading it, something
-  breaks or is wasted (data a run reads is changing, a shared resource goes down, a merge breaks a command they use
-  now). Everything else is normal; don't under-use it either.
-- A session names its project with `PLS_PROJECT=<project id>` (the `chan_...` id) or `--project`/`--from`.
-- Items live in a dedicated Gmail inbox (the readable board, `pls announce log`); a machine needs its credentials
-  (`PLS_ANNOUNCE_GMAIL_*` secrets, or `pls announce auth`).
+  so they can object before it merges; after a merge, tell only the projects it affects, once. The project's
+  coordinator messages the other projects directly.

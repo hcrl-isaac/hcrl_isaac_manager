@@ -212,11 +212,6 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   and resume as JSON lines.
 - A watch never resumes a run another stage already continues (its recorded launch `--load_run`s the cut run's W&B
   run, as a resume by hand does); `--adopt` refuses such a run too.
-- A detached run's watches announce its milestones to its claude.ai project with `pls announce`: finished, cut by its
-  hold's end, resumed (or relaunched but unconfirmed), not resumed, and ended early (crash, stall, lost log; a
-  `pls run --stop` is no news), each once per stage, with its W&B run, hold, card, checkpoint and stage. The project
-  is `--project` at launch (default `PLS_PROJECT`, recorded in the stage's `project` file and carried by its resumes),
-  else the holder's part before any `/`. The machine running the watch needs `pls announce` credentials.
 - `pls run --move <lease> --to <same|lease:<id>|host:gpu> --holder <you>` moves a detached `train.py` run, e.g. off a
   node whose hold ends: it claims the target first, waits (`--wait`, 30 min) for a checkpoint newer than any on the
   run's W&B run, stops the run (keeping the lease when the card stays the same), relaunches it detached with the same
