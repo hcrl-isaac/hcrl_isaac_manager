@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,7 @@ TIMER = "hcrl-run-reports"
 TICK_MIN = 5
 LATE_S = 900.0  # an unsent message this old has failed about three tries
 SEND_S = 120
+SIGN_IN_S = 3 * 86400.0  # warned of this long before the sign-in ends
 RETRY_S = 600.0  # between looks at a run whose log is silent or unreachable
 SETTLE_S = 60.0
 GIVE_UP_S = 86400.0  # a run silent or unreachable this long is reported once more and dropped
@@ -107,6 +109,20 @@ def post(session: str, message: dict) -> str:
     except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as e:
         return f"{type(e).__name__}: {e}"[:300]
     return (out.stderr or out.stdout).strip()[-300:] or f"exit {out.returncode}"
+
+
+def sign_in() -> str:
+    """Why messages will soon stop going out ("" while the Claude sign-in is good for ``SIGN_IN_S`` more)."""
+    try:
+        out = subprocess.run([_claude(), "auth", "status"], capture_output=True, text=True, timeout=SEND_S)
+        got = json.loads(out.stdout)
+        ends = got.get("loginExpiresAt")
+        left = datetime.fromisoformat(ends).timestamp() - time.time() if ends else SIGN_IN_S
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as e:
+        return f"cannot read the Claude sign-in ({type(e).__name__})"
+    if not got.get("loggedIn") or left <= 0:
+        return "signed out of Claude: `claude auth login`"
+    return f"the Claude sign-in ends {ends}: `claude auth login` renews it" if left < SIGN_IN_S else ""
 
 
 def queue(session: str, message: dict) -> None:
@@ -309,6 +325,9 @@ def status() -> int:
     if (watched or unsent) and not _active(f"{TIMER}.timer"):
         bad += 1
         print(f"TIMER OFF: {TIMER}.timer should run; `systemctl --user enable --now {TIMER}.timer`")
+    if (watched or unsent) and (why := sign_in()):
+        bad += 1
+        print(f"SIGN-IN: {why}")
     print(f"{len(watched)} run(s) watched, {len(unsent)} message(s) unsent, {'PROBLEMS' if bad else 'all well'}")
     return 1 if bad else 0
 

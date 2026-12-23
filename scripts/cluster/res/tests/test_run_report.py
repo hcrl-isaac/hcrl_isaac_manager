@@ -29,13 +29,14 @@ class Base(unittest.TestCase):
         self.calls: list[tuple] = []
         self.live: set[str] = set()
         self.sent: list[dict] = []
-        self.fail = ""
+        self.fail = self.sign_in = ""
         patches = [
             mock.patch.object(rr.ls, "STORE", self.d / "state" / "leases.json"),
             mock.patch.object(rr.Path, "home", lambda: self.d),
             mock.patch.object(rr, "_systemctl", self.systemctl),
             mock.patch.object(rr, "_start", self.start),
             mock.patch.object(rr, "post", self.post),
+            mock.patch.object(rr, "sign_in", lambda: self.sign_in),
         ]
         for p in patches:
             p.start()
@@ -101,8 +102,21 @@ class MessageTest(Base):
             with self.subTest(out=out), mock.patch.object(rr.subprocess, "run", return_value=done):
                 self.assertEqual(ORIGINAL_POST(SESSION, {}) == "", sent)
 
+    def test_a_sign_in_near_its_end_is_warned_of(self) -> None:
+        mock.patch.stopall()
+        for out, ok in (
+            ('{"loggedIn":true,"loginExpiresAt":"2999-01-01T00:00:00Z"}', True),
+            ('{"loggedIn":true}', True),
+            ('{"loggedIn":true,"loginExpiresAt":"2020-01-01T00:00:00Z"}', False),
+            ('{"loggedIn":false}', False),
+            ("", False),
+        ):
+            done = subprocess.CompletedProcess([], 0, out, "")
+            with self.subTest(out=out), mock.patch.object(rr.subprocess, "run", return_value=done):
+                self.assertEqual(ORIGINAL_SIGN_IN() == "", ok)
 
-ORIGINAL_POST = rr.post
+
+ORIGINAL_POST, ORIGINAL_SIGN_IN = rr.post, rr.sign_in
 
 
 class HandOverTest(Base):
@@ -170,6 +184,8 @@ class TickTest(Base):
             self.assertEqual(rr.status(), 0, "just queued")
             with mock.patch.object(rr, "LATE_S", -1):
                 self.assertEqual(rr.status(), 1)
+            self.sign_in = "it ends soon"
+            self.assertEqual(rr.status(), 1)
         self.assertIn("NOT RUNNING", out.getvalue())
 
 
