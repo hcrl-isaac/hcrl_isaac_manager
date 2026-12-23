@@ -49,7 +49,8 @@ pls run --on <target> [--detach] -- train --task <id> --run_name <delta> --run_g
 A `--detach` train launch on a card does all three: it waits for the first `Learning iteration`, arms an async
 recorder for an `--eval`/`--video async` run (on a pool with `recorder_root`), then stays on
 `scripts/tools/watch_run.sh` until the run ends. Run that launch in the background (Bash `run_in_background`) so its
-exit wakes you; a `NO RECORDER` line means you arm one by hand. Read the first few iterations for NaNs or a pinned
+exit wakes you (with run reports on for your project, `pls res reports`, it returns once the run trains and a service
+reports the end); a `NO RECORDER` line means you arm one by hand. Read the first few iterations for NaNs or a pinned
 metric.
 
 Everything else (`--batch`, `--on ray`, an attached run) gets its watchdog by hand, also in the background:

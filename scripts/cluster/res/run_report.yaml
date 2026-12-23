@@ -1,0 +1,49 @@
+# Index of the fields in a run report: the one-line JSON message a run's watch sends to its project's Runs thread.
+# run_report.py checks every message against this file before it sends one. To add a field, add it here and fill it in
+# there. `shape` is a regular expression the whole value must match; keep free text out, since a cloud session cannot
+# tell these messages from ones its owner typed. Raise `version` when a field changes meaning or goes away.
+version: 1
+fields:
+  type:
+    meaning: always run_report, which marks the message as automated
+    required: true
+    shape: run_report
+  version:
+    meaning: the version of this index the message was written to
+    required: true
+    shape: '\d{1,3}'
+  id:
+    meaning: this message's own id; a repeat of one already seen is the same message sent twice
+    required: true
+    shape: '[0-9a-f]{12}'
+  event:
+    # any word of this shape is valid. In use: finished, failed (exited early or with an error), silent (its log
+    # stopped growing), stalled (stuck on one iteration), unreachable (its log cannot be read), cut (its SLURM hold
+    # ended), resumed, not-resumed, gave-up (still silent or unreachable a day later; no longer watched), check-on
+    # (first run watched here: turn the daily check on)
+    meaning: what happened to the run
+    required: true
+    shape: '[a-z]+(-[a-z]+){0,2}'
+    max_length: 24
+  stage:
+    meaning: the run's stage id, which `pls res leases` shows
+    required: true
+    shape: '[A-Za-z0-9_-]{4,40}'
+  task:
+    meaning: the task id the run trains
+    required: false
+    shape: '([a-z0-9_]+/)?[A-Za-z0-9_-]+'
+    max_length: 60
+  wandb_run:
+    meaning: the W&B run, as entity/project/id
+    required: false
+    shape: '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[a-z0-9]{6,16}'
+    max_length: 100
+  iteration:
+    meaning: the last training iteration read (for cut, the checkpoint the resume starts from)
+    required: false
+    shape: '\d{1,9}'
+  target:
+    meaning: the iteration the run trains to
+    required: false
+    shape: '\d{1,9}'
