@@ -299,12 +299,13 @@ def test(repo: str, args: list[str]) -> None:
                 sys.exit("[pls] test: --wt needs a worktree-set name")
         else:
             rest.append(arg)
-    where, pythonpath = ROOT / "resources" / repo, ""
+    where, pythonpath, deploy = ROOT / "resources" / repo, "", {}
     if wt:
         sys.path.insert(0, str(ROOT / "scripts"))
-        from worktree_env import resolve, select
+        from worktree_env import deploy_env, resolve, select
 
         pythonpath, _, overridden = select(wt)
+        deploy = deploy_env(wt)
         where = Path(resolve(wt)[0].get(repo, where))
         print(f"[worktree] {wt}: {', '.join(overridden)} (others from main checkouts)", file=sys.stderr)
     if not where.is_dir():
@@ -320,4 +321,5 @@ def test(repo: str, args: list[str]) -> None:
     pythonpath = os.pathsep.join(p for p in (plugins, pythonpath) if p)
     cmd = [str(ROOT / VENV_PY), "-m", "pytest", "-p", "pls_exit_status", "-m", "not gpu", *rest]
     os.nice(10)  # the suite yields to sims sharing the box; the exec'd pytest keeps this priority
-    handoff(cmd, echo=True, env={"OMNI_KIT_ACCEPT_EULA": "YES", "PYTHONPATH": pythonpath, **capped_threads()})
+    env = {"OMNI_KIT_ACCEPT_EULA": "YES", "PYTHONPATH": pythonpath, **deploy, **capped_threads()}
+    handoff(cmd, echo=True, env=env)

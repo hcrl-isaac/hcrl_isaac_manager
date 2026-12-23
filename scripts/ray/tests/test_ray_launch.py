@@ -101,6 +101,21 @@ class FileMountsTest(unittest.TestCase):
         self.assertIn('/resources/robot_rl": "/workspace/ext/robot_rl"', out)
         self.assertNotIn("/workspace/ext/isaaclab", out)
 
+    def test_a_set_worktree_the_job_does_not_ship_is_named(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            for repo in ("robot_rl", "hcrl_retargeting", "hcrl_robots"):
+                Path(d, "resources", repo, "worktrees", "feat").mkdir(parents=True)
+            Path(d, "resources", "robot_rl", "worktrees", "feat", "setup.py").write_text("")
+            script = Path(__file__).resolve().parents[1] / "build_file_mounts.py"
+            env = {**os.environ, "WORKSPACE_DIR": d, "WT": "feat"}
+            run = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+        self.assertIn('robot_rl/worktrees/feat": "/workspace/ext/robot_rl"', run.stdout)
+        for repo in ("hcrl_retargeting", "hcrl_robots"):  # hcrl_robots is no Python package, so it is not mounted
+            self.assertNotIn(repo, run.stdout)
+            self.assertIn(f"{repo} is not in this run's worktree set", run.stderr)
+
 
 class SubmitConfigTest(unittest.TestCase):
     def test_each_submit_reads_its_own_rendered_config(self) -> None:
