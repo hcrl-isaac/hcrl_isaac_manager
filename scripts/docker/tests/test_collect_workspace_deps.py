@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
-    import yaml  # ruff: ignore[unused-import]
+    import yaml  # noqa: F401
 except ImportError:  # the CI test env is stdlib-only; YAML parsing is stubbed below
     sys.modules["yaml"] = types.ModuleType("yaml")
 import collect_workspace_deps as cd

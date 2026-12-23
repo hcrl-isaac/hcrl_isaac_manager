@@ -460,7 +460,7 @@ SLURM_LIVE = {"PENDING", "CONFIGURING", "RUNNING", "COMPLETING", "SUSPENDED", "R
 """sacct states of a job that has not ended: squeue failing to list one says nothing about it."""
 
 
-class Freed(Exception):  # ruff: ignore[error-suffix-on-exception-name] (a signal that ends a wait, not an error)
+class Freed(Exception):  # noqa: N818 (a signal that ends a wait, not an error)
     """A card freed on another running hold of the holder's while the replacement hold queued."""
 
 

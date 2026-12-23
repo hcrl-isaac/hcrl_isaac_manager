@@ -11,7 +11,7 @@ args = parser.parse_args()
 import numpy as np
 
 import isaaclab.sim as sim_utils
-import isaacsim.asset.importer.utils.impl.physx_types  # ruff: ignore[unused-import]
+import isaacsim.asset.importer.utils.impl.physx_types  # noqa: F401
 import mujoco
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets import Articulation, ArticulationCfg

@@ -379,7 +379,7 @@ def locked_state() -> Iterator[tuple[list[Lease], list[Reservation]]]:
     """Yield the leases and the reservations under the store's lock; each is written back only if changed."""
     try:
         STORE.parent.mkdir(parents=True, exist_ok=True)
-        lock = open(STORE.with_suffix(".lock"), "w")  # ruff: ignore[open-file-with-context-handler] - closed by the with below
+        lock = open(STORE.with_suffix(".lock"), "w")  # noqa: SIM115 - closed by the with below
     except OSError as exc:
         raise LeaseStoreError(f"cannot open the lease store ({exc})") from exc
     with lock:
