@@ -229,9 +229,7 @@ def _task(stage: Stage) -> str:
     import move
 
     argv = json.loads(move.read_stage(stage, "pls_argv.json") or "[]")
-    given = [b for a, b in zip(argv, argv[1:], strict=False) if a == "--task"]
-    given += [a.removeprefix("--task=") for a in argv if a.startswith("--task=")]
-    return given[-1] if given else ""
+    return str(move.launch_value(argv, "--task") or "")
 
 
 def hand_over(stage: Stage, run: str, target: int, holder: str) -> bool:

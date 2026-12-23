@@ -97,10 +97,8 @@ class MessageTest(Base):
     def test_a_send_counts_only_when_claude_says_ok(self) -> None:
         mock.patch.stopall()
         for code, out, sent in ((0, '{"ok":true}', True), (0, '{"ok":false}', False), (1, "", False), (0, "x", False)):
-            with (
-                self.subTest(out=out),
-                mock.patch.object(rr.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, out, "")),
-            ):
+            done = subprocess.CompletedProcess([], code, out, "")
+            with self.subTest(out=out), mock.patch.object(rr.subprocess, "run", return_value=done):
                 self.assertEqual(ORIGINAL_POST(SESSION, {}) == "", sent)
 
 
@@ -212,7 +210,10 @@ class WatchTest(Base):
 
     def test_a_stall_is_told_once_and_an_outage_keeps_the_watch(self) -> None:
         stall = "[l] STALLED: iter stuck at 7 for 20+ min (log still growing)"
-        w = self.watch([(1, f"{stall}\n{stall}\n[l] BLIND: no probe answered, last iter 7"), (0, "[l] finished at iter 9")])
+        w = self.watch([
+            (1, f"{stall}\n{stall}\n[l] BLIND: no probe answered, last iter 7"),
+            (0, "[l] finished at iter 9"),
+        ])
         self.assertFalse(w.step())
         self.assertEqual(rr.rows()[0]["trouble"]["event"], "unreachable")
         self.assertTrue(w.step())
