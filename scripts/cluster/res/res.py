@@ -1043,6 +1043,13 @@ def main() -> None:
     rs.add_argument("--holder", required=True, help="your holder name (the cut runs' launch named it)")
     evp = sub.add_parser("events", help="print every resume and replacement hold, one JSON line each")
     evp.add_argument("--follow", action="store_true", help="keep printing new events")
+    rp = sub.add_parser(
+        "reports", help="show the runs a service watches and the reports not sent yet (exit 1: a problem)"
+    )
+    rp.add_argument(
+        "--holder", default="", help="with --to: the project whose runs report (`check`: the daily check's)"
+    )
+    rp.add_argument("--to", default="", metavar="SESSION", help="the cloud session its reports go to, or `off`")
     sub.add_parser("pools", help="list the configured pools")
     args = parser.parse_args(sys.argv[1:] or ["status"])
 
@@ -1055,6 +1062,14 @@ def main() -> None:
 
         resume.print_events(args.follow)
         return
+    if args.cmd == "reports":
+        import run_report
+
+        if bool(args.holder) != bool(args.to):
+            sys.exit("[res] --holder and --to go together")
+        if args.to:
+            run_report.set_destination(args.holder, args.to)
+        sys.exit(run_report.status())
     if args.cmd == "resumed":
         import resume
 

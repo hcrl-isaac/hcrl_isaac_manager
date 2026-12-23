@@ -36,6 +36,7 @@ import checkpoints as ck
 import follow
 import leases as ls
 import physics_guard
+import run_report
 from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
 from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state, label_profiles
 from sshslot import SSH
@@ -2329,6 +2330,8 @@ def cmd_stop_stage(on: str, stage_id: str, holder: str, pools: list[Pool]) -> in
         print(f"[res] the run in {name} already ended (its status is written); nothing to stop", file=sys.stderr)
         return 0
     gone = stage.kill()
+    if gone:
+        run_report.forget(stage.dir)
     print(f"[res] stopped the run in {stage.dir} ({'gone' if gone else 'STILL RUNNING, check the card'})",
           file=sys.stderr)  # fmt: skip
     return 0 if gone else 1
@@ -2402,6 +2405,7 @@ def cmd_stop(lease_id: str, holder: str, pools: list[Pool], only: str = "", keep
             file=sys.stderr,
         )
         if ended:
+            run_report.forget(stage_dir)
             stage.remove(keep_log=True)
             where = t.ssh if t.kind == "slurm" else t.host
             print(f"[res] log kept at {where}:{stage_dir}/log", file=sys.stderr)
