@@ -563,7 +563,7 @@ def lfs_pointers(src: str) -> list[str]:
     return found
 
 
-TOOL_REPOS = ("hcrl_sim2real",)  # package repos outside the worktree set that runs (and --venv tools) import
+TOOL_REPOS = ("hcrl_sim2real",)  # package repos every card run ships, besides workspace_repos()
 
 
 def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
@@ -613,7 +613,7 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
         wdir = wenv.set_worktree(resources, repo, wt)
         overridden |= bool(wdir)
         code[repo] = wdir or main
-    for repo in WT_ONLY_REPOS:  # without its worktree in the set, the target's own install is imported
+    for repo in WT_ONLY_REPOS:  # without its worktree in the set, only a TOOL_REPOS one ships
         wdir = os.path.join(resources, repo, "worktrees", wt) if wt else ""
         if wdir and os.path.isdir(wdir):
             code[repo], overridden = wdir, True
@@ -1251,8 +1251,7 @@ def slurm_runner_script(
         cwd: Directory to run the script from, in the container.
         python: The interpreter (default: ``CONTAINER_PYTHON``).
         command: Run the arguments as a command line instead of the script.
-        pythonpath: Container paths appended to the container's PYTHONPATH (``--with`` repos, and packages below a
-            repo's root).
+        pythonpath: Container paths appended to the container's PYTHONPATH (``--with`` repos).
         refs: The stage's W&B config file, copied into ``cwd`` as the ``config-defaults.yaml`` that ``wandb.init``
             loads.
         shutdown: Stop the run as finished when it hangs in Kit's shutdown (see ``SIM_CLEARED``).
@@ -1676,8 +1675,10 @@ class Stage:
         links = " ".join(f"ln -s {q(s)} {q(res)}/{repo};" for repo, s in snaps.items())
         # the box workspace's repos, then any only the --root install has (e.g. its motion_datasets)
         homes = [self.t.workspace, *([root] if root else [])]
+        # a dir holding only the output dirs `snapshot` makes is no checkout, and must not hide the root's
+        stub = f"""[ -n "$s" ] && ! echo "$s" | grep -qvxE '{"|".join(SNAPSHOT_RW_DIRS)}'"""
         assets = " ".join(
-            f'for d in {q(h)}/resources/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); '
+            f'for d in {q(h)}/resources/*/; do [ -d "$d" ] || continue; s=$(ls -A "$d"); {stub} && continue; n=$(basename "$d"); '
             f'[ -e {q(res)}/"$n" ] || ln -s "${{d%/}}" {q(res)}/"$n"; done;'
             for h in homes
         )
@@ -2712,9 +2713,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             for dep, var in deploy.items():
                 env.setdefault(var, roots[dep])
             pythonpath = [p for p in pythonpath if p not in {roots[dep] for dep in deploy}]
-        # what a SLURM container imports after its own tree: packages below a repo's root, which its entrypoint
-        # does not find, then the --with repos
-        with_paths = [] if args.tree else [roots[r] for r in code if r in _worktree_env().SRC_LAYOUT]
+        with_paths = []  # the --with repos a SLURM container imports, after its own tree
         for name, (src, var) in siblings.items():  # a sibling repo, found through its variable and PYTHONPATH
             if t.kind == "local":
                 env[var] = src

@@ -45,8 +45,8 @@ def _resources_dir() -> str:
 
 
 RESOURCES_DIR = _resources_dir()
-# repos that join a set only through a worktree of their own: without one, a run imports the target's own install
-# (hcrl_retargeting leads holosoma, since both provide holosoma_retargeting)
+# repos that join a set only through a worktree of their own; without one, the installed package is imported (a card
+# run still ships hcrl_sim2real's main checkout). hcrl_retargeting leads holosoma: both provide holosoma_retargeting
 WT_ONLY_REPOS = ("hcrl_retargeting", "hcrl_vlm", "hcrl_sim2real", "holosoma")
 # repo -> its importable package root inside the repo, where that is not the repo root (the kinematic retargeting
 # package the workspace installs editable; hcrl_retargeting replaces holosoma); every other repo imports from its root
@@ -137,7 +137,7 @@ def set_worktree(resources: str, repo: str, name: str) -> str:
 
 
 def note_unused(resources: str, name: str, used: dict[str, str]) -> None:
-    """Say on stderr, once each, which worktrees of the set ``name`` a run does not import.
+    """Name on stderr, once each, the set's worktrees (or compiled packages in them) that a run does not use.
 
     Args:
         resources: The workspace ``resources/`` directory.
@@ -158,6 +158,25 @@ def note_unused(resources: str, name: str, used: dict[str, str]) -> None:
         if note not in _noted:
             _noted.add(note)
             print(f"[worktree] {name}: {note}", file=sys.stderr)
+
+
+def deploy_env(name: str) -> dict[str, str]:
+    """The ``DEPLOY_REPOS`` variables of a run on the set ``name``, whose hcrl_sim2real worktree has no deploy repo beside it.
+
+    Args:
+        name: Worktree-set name, or empty for none (the main checkouts find each other).
+
+    Returns:
+        Variable -> the set's worktree of the repo, else its main checkout; one the environment sets is left out.
+    """
+    if not name:
+        return {}
+    found = {
+        var: set_worktree(RESOURCES_DIR, repo, name) or os.path.join(RESOURCES_DIR, repo)
+        for repo, var in DEPLOY_REPOS.items()
+        if not os.environ.get(var)
+    }
+    return {var: path for var, path in found.items() if os.path.isdir(path)}
 
 
 def resolve(name: str) -> tuple[dict[str, str], list[str]]:
@@ -194,8 +213,8 @@ def select(name: str) -> tuple[str, str, list[str]]:
     paths, overridden = resolve(name)
     if name and not overridden:
         raise SystemExit(f"[worktree] no repo has worktrees/{name}; nothing to select")
-    # motion_datasets is read through the run's resources view, never imported
-    note_unused(RESOURCES_DIR, name, {**paths, "motion_datasets": ""})
+    # read, never imported: motion_datasets through the run's resources view, a deploy repo through deploy_env
+    note_unused(RESOURCES_DIR, name, {**paths, "motion_datasets": "", **dict.fromkeys(DEPLOY_REPOS, "")})
     return ":".join(import_root(paths[r], r) for r in overridden), paths["hcrl_isaaclab"], overridden
 
 

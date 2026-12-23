@@ -64,6 +64,22 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(len(err.splitlines()), 2, "motion_datasets is read through the resources view")
         self.assertEqual(self._select()[2], "")
 
+    def test_a_sets_runs_find_the_deploy_repo_through_its_variable(self) -> None:
+        """An hcrl_sim2real worktree has no booster-deploy beside it."""
+        self._worktree("robot_rl")
+        with mock.patch.dict("os.environ"):
+            worktree_env.os.environ.pop("BOOSTER_DEPLOY_ROOT", None)
+            self.assertEqual(worktree_env.deploy_env("feat"), {}, "the workspace has none")
+            main = self.resources / "booster-deploy"
+            main.mkdir()
+            self.assertEqual(worktree_env.deploy_env("feat"), {"BOOSTER_DEPLOY_ROOT": str(main)})
+            self.assertEqual(worktree_env.deploy_env(""), {})
+            wt = self._worktree("booster-deploy")
+            self.assertEqual(worktree_env.deploy_env("feat"), {"BOOSTER_DEPLOY_ROOT": wt})
+            self.assertEqual(self._select()[2], "")
+            worktree_env.os.environ["BOOSTER_DEPLOY_ROOT"] = "/mine"
+            self.assertEqual(worktree_env.deploy_env("feat"), {})
+
     def test_no_set_says_nothing(self) -> None:
         self._worktree("IsaacLab")
         self.assertEqual(self._select(""), ([""], [], ""))

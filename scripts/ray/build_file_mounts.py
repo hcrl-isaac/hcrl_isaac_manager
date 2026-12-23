@@ -46,7 +46,7 @@ def _source_mode() -> bool:
 
 def main() -> None:
     resources = os.path.join(WORKSPACE_DIR, "resources")
-    # a Ray job ships these repos alone; a set's other worktrees are named on stderr
+    # the workspace repos a job can ship; only the Python packages among them are mounted
     candidates = [os.path.join(resources, repo) for repo in workspace_repos(resources)]
     # WT=<name>: ship the named worktree instead of the main checkout for any repo that has one
     wt = os.environ.get("WT", "")
@@ -57,7 +57,6 @@ def main() -> None:
         if all(src == c for (src, _), c in zip(resolved, candidates, strict=False)):
             raise SystemExit(f"[file_mounts] WT={wt!r} matches no resources/<repo>/worktrees/{wt}")
         candidates = resolved
-        note_unused(resources, wt, {name: src for src, name in resolved})
     else:
         candidates = [(c, os.path.basename(c)) for c in candidates]
     seen: set[str] = set()
@@ -67,6 +66,7 @@ def main() -> None:
             continue
         seen.add(name)
         lines.append(f'  "{path}": "{CONTAINER_EXT}/{name}",')
+    note_unused(resources, wt, dict.fromkeys(seen, ""))
     # source mode: IsaacLab's source packages (over the baked pip isaaclab) and its apps/, in the checkout's layout
     if _source_mode():
         checkout = os.path.join(resources, "IsaacLab")

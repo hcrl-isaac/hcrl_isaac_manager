@@ -859,14 +859,17 @@ class SshStageTest(Isolated):
     def test_a_root_install_fills_in_repos_the_box_workspace_lacks(self) -> None:
         """A box workspace without motion_datasets still resolves it, from the --root install's copy."""
         root = self.tmp / "isaac3"
-        for repo in ("motion_datasets", "hcrl_robots"):
+        for repo in ("motion_datasets", "hcrl_robots", "hcrl_retargeting"):
             (root / "resources" / repo).mkdir(parents=True)
+            (root / "resources" / repo / "README.md").write_text("")
+        (self.ws / "resources" / "hcrl_retargeting" / "logs").mkdir(parents=True)  # an earlier run's output dirs
         stage = ev.Stage(self.t)
         stage.make()
         with contextlib.redirect_stderr(io.StringIO()):
             stage.sync_code({"robot_rl": str(self.src)}, root=str(root))
         res = f"{stage.dir}/resources"
-        self.assertEqual(os.path.realpath(f"{res}/motion_datasets"), str(root / "resources/motion_datasets"))
+        for repo in ("motion_datasets", "hcrl_retargeting"):
+            self.assertEqual(os.path.realpath(f"{res}/{repo}"), str(root / "resources" / repo))
         self.assertEqual(
             os.path.realpath(f"{res}/hcrl_robots"), str(self.ws / "resources/hcrl_robots"), "the workspace's copy wins"
         )
@@ -1185,19 +1188,6 @@ class SlurmEvalTest(Isolated):
                 return (stage / "status").read_text().strip()
             time.sleep(0.1)
         self.fail(f"no status in {stage}: {(stage / 'log').read_text() if (stage / 'log').exists() else '-'}")
-
-    def test_a_package_below_its_repos_root_is_on_the_containers_path(self) -> None:
-        """The image's entrypoint puts only repo roots on PYTHONPATH."""
-        wt = self.tmp / "local" / "hcrl_retargeting" / "worktrees" / "wt"
-        _git_repo(wt)
-        self.code["hcrl_retargeting"] = str(wt)
-        self.script.write_text("import os\nprint('PP', os.environ['PYTHONPATH'])\n")
-        rc, out = self._eval("--detach")
-        self.assertEqual(rc, 0, out)
-        stage = self._stage()
-        self.assertEqual(self._status(stage), "0")
-        path = next(x for x in (stage / "log").read_text().splitlines() if x.startswith("PP "))
-        self.assertIn("/workspace/ext/hcrl_retargeting/holosoma_retargeting", path)
 
     def test_detached_run_executes_on_the_card_and_keeps_its_lease(self) -> None:
         rc, out = self._eval("--detach", "--env", "N=2", "--", "-x")
