@@ -273,8 +273,8 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   `--checkpoint CKPT=T1_Balance/8ufa90cl -- --checkpoint '{CKPT}'`; braces naming no checkpoint stay as written.
 - The script runs this machine's code: the package repos (`hcrl_isaaclab`, `robot_rl`, `*_tasks`; a `--wt` worktree
   set where one exists) go on `PYTHONPATH`. A set's `hcrl_retargeting`, `hcrl_vlm` or `holosoma` worktree ships too
-  (their main checkouts never do: without a worktree the target's own install is imported). The retargeting package
-  is imported from `hcrl_retargeting/holosoma_retargeting` (`holosoma/src/holosoma_retargeting`), not the repo root;
+  (their main checkouts never ship with a run: without a worktree an ssh box imports its own install, and a SLURM
+  run the copy in the newest `default` tree). The retargeting package is imported from `hcrl_retargeting/holosoma_retargeting` (`holosoma/src/holosoma_retargeting`), not the repo root;
   `cafe_mpc` is compiled, so the target's installed build is always the one imported. A worktree of the set that a
   run does not use is named on stderr.
   A local pool imports the checkouts in place. On an ssh pool each repo

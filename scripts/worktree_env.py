@@ -161,7 +161,7 @@ def note_unused(resources: str, name: str, used: dict[str, str]) -> None:
 
 
 def deploy_env(name: str) -> dict[str, str]:
-    """The ``DEPLOY_REPOS`` variables of a run on the set ``name``, whose hcrl_sim2real worktree has no deploy repo beside it.
+    """The ``DEPLOY_REPOS`` variables of a run on the set ``name``: an hcrl_sim2real worktree has none beside it.
 
     Args:
         name: Worktree-set name, or empty for none (the main checkouts find each other).

@@ -217,8 +217,8 @@ run_root() {  # the root's venv in the bookworm image, with the same /workspace/
         # booster-deploy is read through its variable, never imported (worktree_env.py DEPLOY_REPOS)
         case "$name" in IsaacLab | motion_datasets | booster-deploy) continue ;; esac
         case "$name" in *_robots) [ -f "${d}pyproject.toml" ] || [ -f "${d}setup.py" ] || continue ;; esac
-        # a repo whose package is not at its root imports from inside it: the twin of worktree_env.py SRC_LAYOUT
-        # (this runs on the node, without the manager's python), so a new src-layout repo changes both
+        # a repo whose package is below its root: a new one also goes in NESTED above, run_singularity.sh and
+        # worktree_env.py SRC_LAYOUT (this runs on the node, without the manager's python)
         case "$name" in
         holosoma) name="holosoma/src/holosoma_retargeting" ;;
         hcrl_retargeting) name="hcrl_retargeting/holosoma_retargeting" ;;

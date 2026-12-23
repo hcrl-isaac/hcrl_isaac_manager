@@ -14,6 +14,8 @@ RES = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RES))
 import move
 
+move.ev._worktree_env()  # its import runs git, which a test's mocked subprocess would answer
+
 LAUNCH = [
     "--holder", "s", "--on", "c112-022:3", "--wait", "--detach", "--stall", "45m", "--wt", "agile",
     "hcrl_isaaclab:scripts/train.py", "--", "--task", "Crab-Agile-v0", "--run_name", "slot-sgs",
