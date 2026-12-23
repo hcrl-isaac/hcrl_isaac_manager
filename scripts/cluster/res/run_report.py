@@ -258,6 +258,11 @@ def hand_over(stage: Stage, run: str, target: int, holder: str) -> bool:
     name = os.path.basename(stage.dir.rstrip("/"))
     if not session or not NAME.fullmatch(name):
         return False
+    try:
+        first = build("check-on", stage=name)
+    except ImportError as e:  # the service would fail at its first message
+        print(f"[report] {sys.executable} cannot write run reports ({e}), so this command watches", file=sys.stderr)
+        return False
     with _lock("units"):
         others = rows()
         if any(r["name"] == name for r in others):
@@ -273,7 +278,7 @@ def hand_over(stage: Stage, run: str, target: int, holder: str) -> bool:
             print(f"[report] no service could watch {name}, so this command does: {why}", file=sys.stderr)
             return False
     if not others and (check := destinations().get(CHECK)):
-        queue(check, build("check-on", stage=name))
+        queue(check, first)
     if flush():
         print("[report] WARNING: a run report could not be sent (above). It is retried every"
               f" {TICK_MIN} min; `pls res reports` shows it", file=sys.stderr)  # fmt: skip

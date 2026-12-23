@@ -138,6 +138,11 @@ class HandOverTest(Base):
             self.assertFalse(self.hand())
         self.assertEqual(rr.rows(), [])
 
+    def test_a_python_without_yaml_leaves_the_watch_to_the_caller(self) -> None:
+        with mock.patch.dict(sys.modules, yaml=None):
+            self.assertFalse(self.hand())
+        self.assertEqual(rr.rows(), [])
+
     def test_a_watch_call_returns_once_a_service_has_the_run(self) -> None:
         rr.set_destination("SSTI", SESSION)
         launch = mock.Mock()
