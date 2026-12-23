@@ -619,6 +619,7 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
             code[repo], overridden = wdir, True
     if wt and not overridden and not local_data(workspace, wt):
         sys.exit(f"[res] --wt {wt}: no repo under {resources} has worktrees/{wt}")
+    wenv.note_unused(resources, wt, {**code, **local_data(workspace, wt)})
     return code
 
 
@@ -1250,7 +1251,8 @@ def slurm_runner_script(
         cwd: Directory to run the script from, in the container.
         python: The interpreter (default: ``CONTAINER_PYTHON``).
         command: Run the arguments as a command line instead of the script.
-        pythonpath: Container paths appended to the container's PYTHONPATH (``--with`` repos).
+        pythonpath: Container paths appended to the container's PYTHONPATH (``--with`` repos, and packages below a
+            repo's root).
         refs: The stage's W&B config file, copied into ``cwd`` as the ``config-defaults.yaml`` that ``wandb.init``
             loads.
         shutdown: Stop the run as finished when it hangs in Kit's shutdown (see ``SIM_CLEARED``).
@@ -2710,7 +2712,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             for dep, var in deploy.items():
                 env.setdefault(var, roots[dep])
             pythonpath = [p for p in pythonpath if p not in {roots[dep] for dep in deploy}]
-        with_paths = []  # the --with repos a SLURM container imports, after its own tree
+        # what a SLURM container imports after its own tree: packages below a repo's root, which its entrypoint
+        # does not find, then the --with repos
+        with_paths = [] if args.tree else [roots[r] for r in code if r in _worktree_env().SRC_LAYOUT]
         for name, (src, var) in siblings.items():  # a sibling repo, found through its variable and PYTHONPATH
             if t.kind == "local":
                 env[var] = src

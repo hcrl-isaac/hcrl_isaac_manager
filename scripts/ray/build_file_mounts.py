@@ -22,7 +22,7 @@ CONTAINER_EXT = "/workspace/ext"
 CONTAINER_ISAACLAB = "/workspace/IsaacLab"
 
 sys.path.insert(0, os.path.join(MANAGER_DIR, "scripts"))
-from worktree_env import set_worktree, workspace_repos
+from worktree_env import note_unused, set_worktree, workspace_repos
 
 
 def _is_package(path: str) -> bool:
@@ -46,7 +46,7 @@ def _source_mode() -> bool:
 
 def main() -> None:
     resources = os.path.join(WORKSPACE_DIR, "resources")
-    # the same repo list `pls run --wt` selects, so a Ray job ships the same worktree set
+    # a Ray job ships these repos alone; a set's other worktrees are named on stderr
     candidates = [os.path.join(resources, repo) for repo in workspace_repos(resources)]
     # WT=<name>: ship the named worktree instead of the main checkout for any repo that has one
     wt = os.environ.get("WT", "")
@@ -57,6 +57,7 @@ def main() -> None:
         if all(src == c for (src, _), c in zip(resolved, candidates, strict=False)):
             raise SystemExit(f"[file_mounts] WT={wt!r} matches no resources/<repo>/worktrees/{wt}")
         candidates = resolved
+        note_unused(resources, wt, {name: src for src, name in resolved})
     else:
         candidates = [(c, os.path.basename(c)) for c in candidates]
     seen: set[str] = set()

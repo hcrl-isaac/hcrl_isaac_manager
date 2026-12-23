@@ -748,6 +748,20 @@ class LocalCodeTest(unittest.TestCase):
         (self.tmp / "resources" / "holosoma" / "worktrees" / "solo").mkdir()
         self.assertTrue(ev.local_code(str(self.tmp), "solo")["holosoma"].endswith("holosoma/worktrees/solo"))
 
+    def test_a_retargeting_or_vlm_worktree_joins_the_set(self) -> None:
+        for repo in ("hcrl_retargeting", "hcrl_vlm"):
+            (self.tmp / "resources" / repo / "worktrees" / "wt").mkdir(parents=True)
+            self.assertTrue(ev.local_code(str(self.tmp), "wt")[repo].endswith(f"{repo}/worktrees/wt"))
+            self.assertNotIn(repo, ev.local_code(str(self.tmp), ""), "a main checkout never ships")
+
+    def test_a_worktree_the_run_does_not_ship_is_named(self) -> None:
+        for repo in ("IsaacLab", "motion_datasets"):
+            (self.tmp / "resources" / repo / "worktrees" / "wt").mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            ev.local_code(str(self.tmp), "wt")
+        self.assertIn("IsaacLab is not in this run's worktree set", err.getvalue())
+        self.assertNotIn("motion_datasets", err.getvalue(), "it ships as data")
+
     def test_a_set_without_a_holosoma_worktree_is_unchanged(self) -> None:
         """holosoma's main checkout is never shipped: without its worktree the target's own install is imported."""
         (self.tmp / "resources" / "holosoma" / "worktrees" / "other").mkdir(parents=True)
@@ -1171,6 +1185,19 @@ class SlurmEvalTest(Isolated):
                 return (stage / "status").read_text().strip()
             time.sleep(0.1)
         self.fail(f"no status in {stage}: {(stage / 'log').read_text() if (stage / 'log').exists() else '-'}")
+
+    def test_a_package_below_its_repos_root_is_on_the_containers_path(self) -> None:
+        """The image's entrypoint puts only repo roots on PYTHONPATH."""
+        wt = self.tmp / "local" / "hcrl_retargeting" / "worktrees" / "wt"
+        _git_repo(wt)
+        self.code["hcrl_retargeting"] = str(wt)
+        self.script.write_text("import os\nprint('PP', os.environ['PYTHONPATH'])\n")
+        rc, out = self._eval("--detach")
+        self.assertEqual(rc, 0, out)
+        stage = self._stage()
+        self.assertEqual(self._status(stage), "0")
+        path = next(x for x in (stage / "log").read_text().splitlines() if x.startswith("PP "))
+        self.assertIn("/workspace/ext/hcrl_retargeting/holosoma_retargeting", path)
 
     def test_detached_run_executes_on_the_card_and_keeps_its_lease(self) -> None:
         rc, out = self._eval("--detach", "--env", "N=2", "--", "-x")

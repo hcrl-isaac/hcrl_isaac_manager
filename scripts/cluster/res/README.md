@@ -272,9 +272,11 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   trained it. A script that takes the path as an argument gets it through `{NAME}` in its arguments, e.g.
   `--checkpoint CKPT=T1_Balance/8ufa90cl -- --checkpoint '{CKPT}'`; braces naming no checkpoint stay as written.
 - The script runs this machine's code: the package repos (`hcrl_isaaclab`, `robot_rl`, `*_tasks`; a `--wt` worktree
-  set where one exists) go on `PYTHONPATH`. A set's `holosoma` worktree ships too (its main checkout never does:
-  without one the target's own install is imported), imported from `src/holosoma_retargeting` rather than the repo
-  root, so `$PLS_RESOURCES/holosoma/src/holosoma_retargeting/<script>.py` or `holosoma:src/...` runs that branch.
+  set where one exists) go on `PYTHONPATH`. A set's `hcrl_retargeting`, `hcrl_vlm` or `holosoma` worktree ships too
+  (their main checkouts never do: without a worktree the target's own install is imported). The retargeting package
+  is imported from `hcrl_retargeting/holosoma_retargeting` (`holosoma/src/holosoma_retargeting`), not the repo root;
+  `cafe_mpc` is compiled, so the target's installed build is always the one imported. A worktree of the set that a
+  run does not use is named on stderr.
   A local pool imports the checkouts in place. On an ssh pool each repo
   becomes an immutable snapshot `<scratch>/res-eval/code/<repo>-<fingerprint>` (tracked and non-ignored files, written
   under a `.partial` name and renamed into place, hardlinked from the previous snapshot), and the run gets a fresh

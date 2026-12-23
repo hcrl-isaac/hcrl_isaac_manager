@@ -46,13 +46,16 @@ def _resources_dir() -> str:
 
 RESOURCES_DIR = _resources_dir()
 # repos that join a set only through a worktree of their own: without one, a run imports the target's own install
-WT_ONLY_REPOS = ("holosoma",)
+# (hcrl_retargeting leads holosoma, since both provide holosoma_retargeting)
+WT_ONLY_REPOS = ("hcrl_retargeting", "hcrl_vlm", "hcrl_sim2real", "holosoma")
 # repo -> its importable package root inside the repo, where that is not the repo root (the kinematic retargeting
 # package the workspace installs editable; hcrl_retargeting replaces holosoma); every other repo imports from its root
 SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting", "hcrl_retargeting": "holosoma_retargeting"}
 # robot deployment repos that hcrl_sim2real's deploy sim reads, shipped but never installed or imported: repo -> the
 # variable a run finds it by
 DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
+# packages with a compiled extension: the build installed in the venv is imported, whatever worktree a set has
+BUILT_PACKAGES = {"hcrl_retargeting": "cafe_mpc"}
 # a renamed project's old task repo -> its current one: a set's worktree under the old checkout stands in for the new
 LEGACY_REPOS = {f"{old}_tasks": f"{new}_tasks" for old, new in RENAMED_PROJECTS.items()}
 _noted: set[str] = set()
@@ -133,6 +136,30 @@ def set_worktree(resources: str, repo: str, name: str) -> str:
     return wt
 
 
+def note_unused(resources: str, name: str, used: dict[str, str]) -> None:
+    """Say on stderr, once each, which worktrees of the set ``name`` a run does not import.
+
+    Args:
+        resources: The workspace ``resources/`` directory.
+        name: Worktree-set name, or empty for none.
+        used: Repo name -> path of the repos the run takes from the set or a main checkout.
+    """
+    if not name:
+        return
+    for wt in sorted(glob.glob(os.path.join(resources, "*", "worktrees", glob.escape(name)))):
+        repo = os.path.relpath(wt, resources).split(os.sep)[0]
+        built = BUILT_PACKAGES.get(repo, "")
+        if repo not in used and repo not in LEGACY_REPOS:
+            note = f"{repo} is not in this run's worktree set: {wt} is NOT used"
+        elif built and os.path.isdir(os.path.join(wt, built)):
+            note = f"{built} is a compiled package: the installed build is imported, NOT {wt}/{built}"
+        else:
+            continue
+        if note not in _noted:
+            _noted.add(note)
+            print(f"[worktree] {name}: {note}", file=sys.stderr)
+
+
 def resolve(name: str) -> tuple[dict[str, str], list[str]]:
     """Map each workspace repo to its resolved root for the named worktree set.
 
@@ -167,6 +194,8 @@ def select(name: str) -> tuple[str, str, list[str]]:
     paths, overridden = resolve(name)
     if name and not overridden:
         raise SystemExit(f"[worktree] no repo has worktrees/{name}; nothing to select")
+    # motion_datasets is read through the run's resources view, never imported
+    note_unused(RESOURCES_DIR, name, {**paths, "motion_datasets": ""})
     return ":".join(import_root(paths[r], r) for r in overridden), paths["hcrl_isaaclab"], overridden
 
 
