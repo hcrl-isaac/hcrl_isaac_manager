@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 try:
-    import yaml  # noqa: F401
+    import yaml  # ruff: ignore[unused-import]
 except ImportError:  # the CI test env is stdlib-only; nothing under test reads or writes YAML
     sys.modules["yaml"] = types.ModuleType("yaml")
 import resolve_workspace as rw

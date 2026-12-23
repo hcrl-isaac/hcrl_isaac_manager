@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 import gymnasium as gym
-import hcrl_isaaclab  # noqa: F401
+import hcrl_isaaclab  # ruff: ignore[unused-import]
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 from isaaclab_tasks.utils.hydra import register_task
 from robot_rl.runners import OnPolicyRunner

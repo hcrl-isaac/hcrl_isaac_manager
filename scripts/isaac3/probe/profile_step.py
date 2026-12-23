@@ -19,7 +19,7 @@ args, overrides = parser.parse_known_args()
 import torch
 
 import gymnasium as gym
-import hcrl_isaaclab  # noqa: F401
+import hcrl_isaaclab  # ruff: ignore[unused-import]
 from isaaclab_tasks.utils.hydra import register_task
 
 TIMES: dict[str, float] = collections.defaultdict(float)

@@ -444,7 +444,7 @@ class DropEndedTest(unittest.TestCase):
             with move.ls.locked_store() as leases:
                 leases.append(move.ls.Lease("a1", "k", "c1:2", "horizon", "Baseline", stage="/s/res-eval/student",
                                             stages=["/s/res-eval/teacher", "/s/res-eval/student"]))  # fmt: skip
-            sh = lambda st, cmd: 0 if any(d in cmd for d in ended) else 1  # noqa: E731
+            sh = lambda st, cmd: 0 if any(d in cmd for d in ended) else 1  # ruff: ignore[lambda-assignment]
             with mock.patch.object(move.ev.Stage, "sh", sh), mock.patch("sys.stderr"):
                 move.drop_ended("a1", t)
             with move.ls.locked_store() as leases:

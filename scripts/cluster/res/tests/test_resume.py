@@ -855,7 +855,7 @@ class ReleasedLeaseTest(StateTest):
         box = ev.ls.Lease("b2", "pepi:1", "pepi:1", "larg", "Latent")
         box.stage = "/w/box"
         ev.ls.keep_cut_runs([(cut, "job 107937 ended"), (box, "idle for 30 min")])
-        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # noqa: E731
+        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # ruff: ignore[lambda-assignment]
         with mock.patch.object(resume.ev, "make_target", target):
             found = resume.pending_stages("Latent", [POOL])
         self.assertEqual(
@@ -871,7 +871,7 @@ class ReleasedLeaseTest(StateTest):
         cut = ev.ls.Lease("9136af", "GPU-0b4c", "c127-012:0 (job 127648)", "horizon (gpu-dev)", "s", job="127648")
         cut.stage = "/w/res-eval/0e4c"
         ev.ls.keep_cut_runs([(cut, "job 127648 ended")])
-        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # noqa: E731
+        target = lambda pool, host, gpu, job, uuid: ev.Target(pool.name, "slurm", host, gpu, job=job, uuid=uuid)  # ruff: ignore[lambda-assignment]
         pools = [
             Pool("delta", "slurm", {"login": "u@login.delta.x"}),
             Pool("horizon", "slurm", {"login": "u@horizon.x"}),
