@@ -302,10 +302,14 @@ def test(repo: str, args: list[str]) -> None:
     where, pythonpath = ROOT / "resources" / repo, ""
     if wt:
         sys.path.insert(0, str(ROOT / "scripts"))
-        from worktree_env import resolve, select
+        from worktree_env import LEGACY_REPOS, resolve, select
 
         pythonpath, _, overridden = select(wt)
-        where = Path(resolve(wt)[0].get(repo, where))
+        paths = resolve(wt)[0]
+        if repo not in paths and (new := LEGACY_REPOS.get(repo)) in paths:
+            print(f"[pls] test: {repo} is now {new}", file=sys.stderr)
+            repo = new
+        where = Path(paths.get(repo, where))
         print(f"[worktree] {wt}: {', '.join(overridden)} (others from main checkouts)", file=sys.stderr)
     if not where.is_dir():
         sys.exit(f"[pls] test: no repo {repo} under resources/ (see `pls test --help`)")
