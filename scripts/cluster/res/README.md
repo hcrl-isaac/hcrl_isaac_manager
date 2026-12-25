@@ -291,9 +291,10 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   file, never the command line.
 - The run starts in its own process group. `--timeout` (default none) and `--stall` (no output for 15 min; `0` turns
   it off) kill the whole group and confirm it is gone; so does Ctrl-C. The exit status is the script's own, an exit 0
-  after a Python traceback counts as a failure, and a killed run reports 124. A run of any script but train.py (whose watch
-  judges its end), attached or detached, still alive and silent 2 min after Isaac Lab's `SimulationContext cleared` is hung in Kit's shutdown with its work done:
-  its runner stops it and records 0 (1 if it printed a traceback), so its lease is released.
+  after a Python traceback counts as a failure, and a killed run reports 124. A run, attached or detached, still alive
+  and silent 2 min after Isaac Lab's `SimulationContext cleared` is hung in Kit's shutdown with its work done: its
+  runner stops it and records 0 (1 if it printed a traceback), so its lease is released. Two scripts are left alone:
+  train.py (its watch judges its end) and video_recorder.py (the line is a failed worker's, which it retries).
 - Everything goes to `<stage>/log`, which starts with a MANIFEST of each repo's commit and dirty count. The stage is
   removed after success; a failed run keeps its log, MANIFEST and run.sh (its checkpoints and credentials are always
   removed). A lease the run took is released whatever happens. Old snapshots are not pruned yet.

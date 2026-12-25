@@ -58,6 +58,9 @@ LIMIT_GRACE_S = 120  # a foreground run's runner-side limit trails its --timeout
 # Kit's shutdown with its work done, so its runner ends it as finished
 SIM_CLEARED = "SimulationContext cleared"
 SHUTDOWN_S = 120
+# train.py's W&B finish can upload silently after its env closes (its watch judges its end); video_recorder.py starts
+# no Kit itself, so the line in its log is a failed worker's, printed before a silent retry
+NO_SHUTDOWN_CHECK = ("train.py", "video_recorder.py")
 ILAB_PYTHON = "3.12"  # an Isaac Lab 3 ilab's Python; the Isaac Lab 2 one was 3.11
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -978,6 +981,11 @@ def _ordinal_lines(t: Target) -> str:
     echo "[res] CUDA numbers {t.where} ({t.uuid}) cuda:$o, not cuda:{t.gpu}: waiting for it"; sleep {ORDINAL_POLL_S}
 done
 case "$o" in -1|[0-9]*) [ "$o" = {t.gpu} ] || {{ echo "[res] {t.where} is not cuda:{t.gpu} after {ORDINAL_WAIT_S} s: not starting on another card"; exit 97; }};; esac"""  # fmt: skip
+
+
+def checks_shutdown(script: str, command: bool = False) -> bool:
+    """Whether a run silent after ``SIM_CLEARED`` hangs in shutdown with its work done (see ``NO_SHUTDOWN_CHECK``)."""
+    return command or os.path.basename(script) not in NO_SHUTDOWN_CHECK
 
 
 def _limit_lines(stage: str, limit: float, stall: float = 0, shutdown: bool = True) -> str:
@@ -2757,8 +2765,6 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         lines = [f"{k}={shlex.quote(v)}" for k, v in {**wandb_env(), **env, **paths}.items()]
         stage.write("\n".join(lines) + "\n", "env")
         names = sorted({**env, **paths})
-        # a train run's W&B finish can upload silently after its env closes; its watch judges how it ended
-        trains = not args.cmd and os.path.basename(script) == "train.py"
         if t.kind == "slurm":
             if args.venv:
                 sys.exit("[res] --venv runs on box cards only; a SLURM run uses the cluster's container")
@@ -2775,7 +2781,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 command=args.cmd,
                 refs=refs_file,
                 pythonpath=with_paths,
-                shutdown=not trains,
+                shutdown=checks_shutdown(script, args.cmd),
             )
         else:
             venv = tool_venv(args.venv, code, t.scratch) if args.venv else None
@@ -2794,7 +2800,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 limit=args.timeout + (0 if args.detach or not args.timeout else LIMIT_GRACE_S),
                 # no session watches a detached run's output, so its runner does, when a --stall was given
                 stall=(args.stall or 0) if args.detach else 0,
-                shutdown=not trains,
+                shutdown=checks_shutdown(script, args.cmd),
             )
         stage.write(runner, "run.sh", mode=0o700)
         staging.stop()

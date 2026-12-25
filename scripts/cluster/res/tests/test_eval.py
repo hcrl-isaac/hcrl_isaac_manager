@@ -352,6 +352,27 @@ class TargetTest(unittest.TestCase):
             self.assertEqual(Path(d, "status").read_text().strip(), "3")
             self.assertIn("limit $$ 0 0s 0 /s/log 0s 0 /s", ev.runner_script(t, "/s", "x.py", [], [], shutdown=False))
 
+    def test_a_recorder_retrying_a_failed_worker_is_not_ended_as_finished(self) -> None:
+        """A failed worker's printed tail holds the cleared line, and its retry prints nothing while it renders."""
+        script = "hcrl_isaaclab:scripts/video_recorder.py"
+        t = ev.make_target(Pool("desk", "ssh", {"user": "u"}), "box", 0)
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(ev, "SHUTDOWN_S", 2):
+                runner = ev.runner_script(t, d, "x.py", [], [], shutdown=ev.checks_shutdown(script))
+            traps = "\n".join(line for line in runner.splitlines() if line.startswith("trap "))
+            watch = runner[runner.index("setsid bash -c") : runner.rindex("< /dev/null &") + len("< /dev/null &")]
+            tail = "CUDA out of memory\nSimulationContext cleared\n[recorder] === e/p/r ==="
+            retry = f"echo {shlex.quote(tail)} >> {d}/log; sleep 6; exit 3"
+            subprocess.run(["bash", "-c", f"{traps}\n{watch}\n{retry}"], start_new_session=True, timeout=30)
+            self.assertEqual(Path(d, "status").read_text().strip(), "3", "the recorder's own exit code")
+            self.assertNotIn("still shutting down", Path(d, "log").read_text())
+
+    def test_only_scripts_whose_silence_may_be_work_skip_the_shutdown_check(self) -> None:
+        self.assertFalse(ev.checks_shutdown("hcrl_isaaclab:scripts/video_recorder.py"))
+        self.assertFalse(ev.checks_shutdown("/w/scripts/train.py"))
+        self.assertTrue(ev.checks_shutdown("hcrl_isaaclab:scripts/video_logger.py"), "it runs Kit itself")
+        self.assertTrue(ev.checks_shutdown("train.py", command=True))
+
     def test_the_slurm_runner_ends_a_hung_shutdown_too(self) -> None:
         t = ev.Target("amd-rtx", "slurm", "c571-003", 3, "u@login", "/w", "/w/artifacts", job="35", uuid="GPU-ab")
         runner = ev.slurm_runner_script(t, "/x", "/workspace/ext/r/s.py", [], "/c")
