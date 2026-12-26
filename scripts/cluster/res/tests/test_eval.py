@@ -842,6 +842,13 @@ class SshStageTest(Isolated):
         self.assertEqual(stage.pp, [f"{stage.dir}/resources/robot_rl"])
         self.assertEqual(os.path.realpath(f"{stage.dir}/resources/hcrl_robots"), str(self.ws / "resources/hcrl_robots"))
 
+    def test_a_full_ssh_box_starts_a_prune_and_refuses(self) -> None:
+        pool = Pool("larg", "ssh", {"min_free_disk_gb": 10**9})
+        with self.assertRaises(SystemExit) as cm:
+            ev.check_free_disk(self.t, pool)
+        self.assertIn("nothing staged", str(cm.exception.code))
+        ev.prune_ssh_runs.assert_called_once_with(self.t, force=True)
+
     def test_reusing_a_snapshot_marks_it_used(self) -> None:
         mark = Path(os.path.realpath(f"{self._stage().dir}/resources/robot_rl")) / ".complete"
         os.utime(mark, (1, 1))
@@ -2005,7 +2012,6 @@ class EvalRunTest(Isolated):
         self.assertIn(str(self.tmp / "scratch"), str(rc))
         self.assertEqual(self._leases(), [], "the lease is released")
         self.assertFalse((self.tmp / "scratch").exists(), "nothing was staged")
-        ev.prune_ssh_runs.assert_called_once_with(mock.ANY, force=True)
 
     def test_min_free_disk_gb_below_the_free_disk_runs(self) -> None:
         self.pool.settings["min_free_disk_gb"] = 0.001

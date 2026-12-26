@@ -149,7 +149,13 @@ class PruneTest(Dirs):
         self.assertEqual(list((self.root / "code").iterdir()), [])
 
     def test_other_names_stay(self) -> None:
-        for rel in ("cache/box-gpu0/x", "artifacts/x", "venvs/v/x", "evals/x.json", "work/notes/logs/models/model_1.pt"):
+        for rel in (
+            "cache/box-gpu0/x",
+            "artifacts/x",
+            "venvs/v/x",
+            "evals/x.json",
+            "work/notes/logs/models/model_1.pt",
+        ):
             self.write(rel)
         self.age()
         self.assertEqual(self.prune(), "")
