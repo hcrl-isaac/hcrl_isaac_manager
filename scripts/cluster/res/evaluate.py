@@ -36,6 +36,7 @@ import checkpoints as ck
 import follow
 import leases as ls
 import physics_guard
+import prune
 from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
 from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state, label_profiles
 from sshslot import SSH
@@ -348,6 +349,8 @@ def check_free_disk(t: Target, pool: Pool) -> None:
         )
     free = int(out) / 1024**2
     if free < float(need):
+        if t.kind == "ssh":  # a full box would otherwise never be pruned: no launch gets as far as staging
+            prune_ssh_runs(t, force=True)
         sys.exit(
             f"[res] {t.host} has {free:.1f} GB free under {t.scratch}, below the pool's min_free_disk_gb {need}: nothing staged"
         )
@@ -1369,6 +1372,35 @@ exit "$rc"
 """
 
 
+def prune_ssh_runs(t: Target, force: bool = False) -> None:
+    """Start prune.py detached on an ssh box, so a launch never waits on it; a failure to start it is no error.
+
+    One prune runs at a time, at most once a day; its log is ``<scratch>/res-eval/.prune.log``.
+
+    Args:
+        t: The ssh target.
+        force: Prune even if the last one was within a day.
+    """
+    try:
+        with ls.locked_store() as leases:
+            leased = {os.path.basename(d) for lease in leases for d in (*lease.stages, lease.stage) if d}
+    except ls.LeaseStoreError as exc:
+        print(f"[res] not pruning {t.host}'s finished runs: {exc}", file=sys.stderr)
+        return
+    q = shlex.quote
+    root = f"{t.scratch}/res-eval"
+    argv = ["python3", "-c", Path(prune.__file__).read_text(), root, "--leased", ",".join(sorted(leased))]
+    argv += ["--force"] if force else []
+    start = f"nohup setsid nice flock -n {q(root + '/.prune.lock')} {shlex.join(argv)}"
+    cmd = f"if [ -d {q(root)} ]; then {start} >> {q(root + '/.prune.log')} 2>&1 < /dev/null & fi"
+    if subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True).returncode == 0 and force:
+        print(
+            f"[res] started a background prune of runs finished over {prune.KEEP_DAYS} days ago on {t.host}"
+            f" (log: {root}/.prune.log); check its free disk again in a few minutes",
+            file=sys.stderr,
+        )
+
+
 STAGE_KEEP_DAYS = 7  # a finished or dead SLURM stage (log, status) is kept this long
 
 
@@ -1416,10 +1448,12 @@ class Stage:
         return self._ssh(cmd).returncode
 
     def make(self) -> None:
-        """Create the stage dir (0700); on SLURM, first prune earlier detached stages."""
+        """Create the stage dir (0700), pruning earlier stages: first on SLURM, in the background on an ssh box."""
         q = shlex.quote
         if self.t.kind == "slurm":
             self.sh(_prune_stages(f"{self.t.scratch}/res-eval"))
+        elif self.t.kind == "ssh":
+            prune_ssh_runs(self.t)
         if self.sh(f"mkdir -p -m 700 {q(self.dir)} && mkdir -p {q(self.dir)}/ckpt {q(self.dir)}/resources") != 0:
             sys.exit(f"[res] cannot create {self.dir} on {self.t.host}")
 
@@ -1480,6 +1514,11 @@ class Stage:
             return dest
         return self.put(src, f"ckpt/{name}/{os.path.basename(src)}")
 
+    def _reuse(self, snap: str) -> bool:
+        """True when the snapshot is on the target whole; marks it used now, which keeps prune.py off it."""
+        mark = shlex.quote(f"{snap}/.complete")
+        return self._ssh(f"[ -f {mark} ] && touch {mark}").returncode == 0
+
     def snapshot(self, repo: str, src: str, outputs: bool = True) -> tuple[str, str]:
         """Bring one repo to an ssh target as a read-only ``<scratch>/res-eval/code/<repo>-<fingerprint>``.
 
@@ -1510,9 +1549,10 @@ class Stage:
                 steps.append(f"mkdir -p {target} && {{ [ -e {path}/{d} ] || ln -s {target} {path}/{d}; }} &&")
             return " ".join(steps)
 
-        if self._ssh(f"[ -f {q(snap)}/.complete ]").returncode == 0 and not outputs:
+        reused = self._reuse(snap)
+        if reused and not outputs:
             return snap, line
-        if self._ssh(f"[ -f {q(snap)}/.complete ]").returncode == 0:
+        if reused:
             # a snapshot made before these links existed gets them now
             missing = " || ".join(f"[ ! -e {q(snap)}/{d} ]" for d in SNAPSHOT_RW_DIRS)
             add = f"chmod u+w {q(snap)} && {rw(q(snap))} chmod a-w {q(snap)}"
@@ -1558,7 +1598,7 @@ class Stage:
         # code_fingerprint of a clean checkout: its HEAD tree and an empty status
         fp = hashlib.sha256(_git(src, "rev-parse", "HEAD^{tree}").strip() + b"\0").hexdigest()[:12]
         snap = f"{self.t.scratch}/res-eval/code/{repo}-{fp}"
-        if self._ssh(f"[ -f {shlex.quote(snap)}/.complete ]").returncode == 0:
+        if self._reuse(snap):
             return snap, f"{repo} {src} {_head(src)[:12]} dirty=0 -> {snap}"
         with clean_head(src) as head:
             pointers = lfs_pointers(head)

@@ -101,6 +101,7 @@ class Isolated(unittest.TestCase):
             mock.patch.object(ev, "CKPT_CACHE", self.tmp / "cache" / "checkpoints"),
             mock.patch.object(ls, "STORE", self.tmp / "leases.json"),
             mock.patch.object(ev, "wandb_env", return_value={}),
+            mock.patch.object(ev, "prune_ssh_runs"),  # detached: it would outlive the test (test_prune.py runs it)
         ]
         for p in self.patches:
             p.start()
@@ -840,6 +841,12 @@ class SshStageTest(Isolated):
         self.assertEqual((snap / "mod.py").read_text(), "x = 1\n")
         self.assertEqual(stage.pp, [f"{stage.dir}/resources/robot_rl"])
         self.assertEqual(os.path.realpath(f"{stage.dir}/resources/hcrl_robots"), str(self.ws / "resources/hcrl_robots"))
+
+    def test_reusing_a_snapshot_marks_it_used(self) -> None:
+        mark = Path(os.path.realpath(f"{self._stage().dir}/resources/robot_rl")) / ".complete"
+        os.utime(mark, (1, 1))
+        self._stage()
+        self.assertGreater(mark.stat().st_mtime, time.time() - 60)
 
     def _data(self) -> Path:
         data = self.tmp / "local" / "motion_datasets_wt"
@@ -1998,6 +2005,7 @@ class EvalRunTest(Isolated):
         self.assertIn(str(self.tmp / "scratch"), str(rc))
         self.assertEqual(self._leases(), [], "the lease is released")
         self.assertFalse((self.tmp / "scratch").exists(), "nothing was staged")
+        ev.prune_ssh_runs.assert_called_once_with(mock.ANY, force=True)
 
     def test_min_free_disk_gb_below_the_free_disk_runs(self) -> None:
         self.pool.settings["min_free_disk_gb"] = 0.001
