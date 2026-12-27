@@ -1515,7 +1515,7 @@ class Stage:
         return self.put(src, f"ckpt/{name}/{os.path.basename(src)}")
 
     def _reuse(self, snap: str) -> bool:
-        """True when the snapshot is on the target whole; marks it used now, which keeps prune.py off it."""
+        """True when the snapshot is on the target whole; marks it used now."""
         mark = shlex.quote(f"{snap}/.complete")
         return self._ssh(f"[ -f {mark} ] && touch {mark}").returncode == 0
 

@@ -6,13 +6,14 @@ evaluate.py sends this file's text to the box, whose python3 runs it detached: s
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
 import stat
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 KEEP_DAYS = 7  # a run is finished once nothing in its dirs changed for this long; a snapshot is unused as long
@@ -24,6 +25,12 @@ DOWNLOAD = re.compile(r"model_\d+\.pt")
 TEXT = (".sh", ".json", ".yaml", ".yml", ".txt", ".toml", ".pth", ".py", ".cfg", "")
 TEXT_MAX = 5 << 20
 DOOMED = ".pruning."  # a leading dot keeps a half-deleted snapshot out of a launch's `<repo>-*` search
+
+
+def log(text: str) -> None:
+    """Print a line; a full disk, which holds the log too, must not stop the prune that frees it."""
+    with contextlib.suppress(OSError):
+        print(f"{time.strftime('%FT%T%z')} {text}", flush=True)
 
 
 def in_use() -> tuple[set[str], set[str]]:
@@ -51,37 +58,39 @@ def in_use() -> tuple[set[str], set[str]]:
     return ids, code
 
 
-def entries(top: Path) -> Iterator[Path]:
-    """``top`` and everything under it, following no symlink."""
+def entries(top: Path, onerror: Callable[[OSError], None] | None = None) -> Iterator[Path]:
+    """``top`` and everything under it, following no symlink; ``onerror`` gets the error of a dir it cannot list."""
     yield top
-    for root, dirs, files in os.walk(top):
+    for root, dirs, files in os.walk(top, onerror=onerror):
         yield from (Path(root) / name for name in dirs + files)
 
 
 def newest(top: Path) -> float:
-    """The latest modification time in ``top``."""
+    """The latest modification time in ``top``; infinite when part of it cannot be read."""
+    errors: list[OSError] = []
     latest = 0.0
-    for path in entries(top):
+    for path in entries(top, errors.append):
         try:
             latest = max(latest, path.lstat().st_mtime)
-        except FileNotFoundError:
-            continue
-    return latest
+        except OSError as exc:
+            errors.append(exc)
+    return latest if all(isinstance(exc, FileNotFoundError) for exc in errors) else float("inf")
 
 
-def code_refs(top: Path) -> set[str]:
-    """Snapshot names that the symlinks and small text files in ``top`` mention."""
-    names = set()
-    for path in entries(top):
+def code_refs(top: Path) -> tuple[set[str], list[OSError]]:
+    """Snapshot names that the symlinks and small text files in ``top`` mention, and the errors of unreadable ones."""
+    names: set[str] = set()
+    errors: list[OSError] = []
+    for path in entries(top, errors.append):
         try:
             st = path.lstat()
             if stat.S_ISLNK(st.st_mode):
                 names.update(CODE_REF.findall(os.readlink(path)))
             elif stat.S_ISREG(st.st_mode) and st.st_size < TEXT_MAX and path.suffix in TEXT:
                 names.update(CODE_REF.findall(path.read_text(errors="replace")))
-        except FileNotFoundError:
-            continue
-    return names
+        except OSError as exc:
+            errors.append(exc)
+    return names, [exc for exc in errors if not isinstance(exc, FileNotFoundError)]
 
 
 def remove(top: Path) -> None:
@@ -126,17 +135,26 @@ class Prune:
         self.dry_run = dry_run
         self.before = time.time() - KEEP_DAYS * 86400
         self.failed = 0
+        self.unread = 0
 
     def drop(self, path: Path) -> None:
         """Delete one file or dir, going on after an error."""
-        print(f"{time.strftime('%FT%T%z')} {'would remove' if self.dry_run else 'removing'} {path}", flush=True)
+        log(f"{'would remove' if self.dry_run else 'removing'} {path}")
         if self.dry_run:
             return
         try:
             remove(path) if path.is_dir() else path.unlink()
         except OSError as exc:
             self.failed += 1
-            print(f"could not remove {path}: {exc}", flush=True)
+            log(f"could not remove {path}: {exc}")
+
+    def refs(self, top: Path) -> set[str]:
+        """The snapshots a kept dir mentions; what it cannot read is logged and counted."""
+        names, errors = code_refs(top)
+        self.unread += len(errors)
+        for exc in errors:
+            log(f"could not read {exc.filename}: {exc.strerror}")
+        return names
 
     def finished(self, name: str, dirs: list[Path]) -> bool:
         """True when no lease or process names the stage and nothing in its dirs is recent."""
@@ -151,7 +169,7 @@ class Prune:
             if name in ("code", "cache", "work"):
                 continue
             if not STAGE_ID.fullmatch(name) or not self.finished(name, dirs):
-                used.update(*map(code_refs, dirs))
+                used.update(*map(self.refs, dirs))
                 continue
             for path in downloads(works[name]) if name in works else ():
                 self.drop(path)
@@ -160,24 +178,38 @@ class Prune:
         return used
 
     def code(self, used: set[str]) -> None:
-        """Remove the snapshots nothing uses, and what interrupted uploads and prunes left."""
+        """Remove the snapshots nothing uses, and what interrupted uploads and prunes left.
+
+        An unreadable file may name any snapshot, so one keeps them all.
+        """
+        if self.unread:
+            log(f"kept every code snapshot: {self.unread} unreadable file(s) or dir(s), listed above, may name one")
+            return
         for name, path in subdirs(self.root / "code").items():
-            if name.startswith(DOOMED):
-                self.drop(path)
-                continue
-            mark = path / ".complete"  # a launch that reuses the snapshot touches it
-            seen = (mark if mark.is_file() else path).stat().st_mtime
-            if name in used or seen >= self.before or name in in_use()[1]:
-                continue
-            if self.dry_run or not mark.is_file():
-                self.drop(path)
-                continue
-            doomed = path.with_name(DOOMED + name)
-            path.rename(doomed)  # at once, so no launch finds a half-deleted snapshot complete
-            if (doomed / ".complete").stat().st_mtime != seen:
-                doomed.rename(path)  # a launch took it since
-                continue
-            self.drop(doomed)
+            try:
+                self.snapshot(name, path, used)
+            except OSError as exc:
+                self.failed += 1
+                log(f"could not check {path}: {exc}")
+
+    def snapshot(self, name: str, path: Path, used: set[str]) -> None:
+        """Remove one snapshot if nothing uses it."""
+        if name.startswith(DOOMED):
+            self.drop(path)
+            return
+        mark = path / ".complete"  # a launch that reuses the snapshot touches it
+        seen = (mark if mark.is_file() else path).stat().st_mtime
+        if name in used or seen >= self.before or name in in_use()[1]:
+            return
+        if self.dry_run or not mark.is_file():
+            self.drop(path)
+            return
+        doomed = path.with_name(DOOMED + name)
+        path.rename(doomed)  # at once, so no launch finds a half-deleted snapshot complete
+        if (doomed / ".complete").stat().st_mtime != seen:
+            doomed.rename(path)  # a launch took it since
+            return
+        self.drop(doomed)
 
 
 def main(argv: list[str]) -> int:
@@ -193,8 +225,11 @@ def main(argv: list[str]) -> int:
     prune = Prune(args.root, set(filter(None, args.leased.split(","))), args.dry_run)
     prune.code(prune.runs())
     if not args.dry_run:
-        last.touch()
-    return 1 if prune.failed else 0
+        try:
+            last.touch()
+        except OSError as exc:
+            log(f"could not mark this prune done: {exc}")
+    return 1 if prune.failed or prune.unread else 0
 
 
 if __name__ == "__main__":

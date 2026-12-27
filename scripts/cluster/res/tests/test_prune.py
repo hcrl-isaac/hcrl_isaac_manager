@@ -71,10 +71,10 @@ class Dirs(unittest.TestCase):
 
 
 class PruneTest(Dirs):
-    def prune(self, *argv: str) -> str:
+    def prune(self, *argv: str, code: int = 0) -> str:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(prune.main([str(self.root), *argv]), 0, out.getvalue())
+            self.assertEqual(prune.main([str(self.root), *argv]), code, out.getvalue())
         return out.getvalue()
 
     def test_a_finished_run_loses_its_stage_and_downloads_and_keeps_its_outputs(self) -> None:
@@ -168,6 +168,52 @@ class PruneTest(Dirs):
         out = self.prune("--dry-run")
         self.assertEqual(out.count("would remove"), 3, out)
         self.assertEqual(sorted(prune.entries(self.root)), before)
+
+    def test_a_log_on_a_full_disk_stops_nothing(self) -> None:
+        self.snapshot("robot_rl-a")
+        self.run_dirs(RUN)
+        self.age()
+        with open("/dev/full", "w") as full:
+            subprocess.run([sys.executable, prune.__file__, str(self.root), "--force"], stdout=full, stderr=full)
+        self.assertFalse((self.root / RUN).exists())
+        self.assertEqual(list((self.root / "code").iterdir()), [])
+        self.assertTrue((self.root / ".prune.last").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_an_unreadable_file_or_dir_keeps_the_snapshots_and_the_rest_goes(self) -> None:
+        for rel, mode in (("artifacts/x/a.json", 0), ("artifacts/y", 0), (f"{OTHER}/tmp", 0o600)):
+            with self.subTest(rel):
+                self.snapshot("robot_rl-a")
+                self.run_dirs(RUN)
+                self.run_dirs(OTHER)
+                path = self.root / rel
+                self.write(rel if path.suffix else f"{rel}/b.json")
+                self.age()
+                path.chmod(mode)
+                out = self.prune("--force", code=1)
+                path.chmod(0o700)
+                self.assertFalse((self.root / RUN).exists())
+                self.assertEqual((self.root / OTHER).exists(), rel.startswith(OTHER), "part of it cannot be dated")
+                self.assertTrue((self.root / "code/robot_rl-a/mod.py").exists())
+                self.assertIn(f"could not read {path}", out)
+                self.assertIn("kept every code snapshot", out)
+                self.assertTrue((self.root / ".prune.last").exists())
+                subprocess.run(["chmod", "-R", "u+w", str(self.root)], check=True)
+                shutil.rmtree(self.root)
+
+    def test_a_snapshot_it_cannot_check_does_not_stop_the_others(self) -> None:
+        bad, _ = self.snapshot("robot_rl-a"), self.snapshot("robot_rl-b")
+        self.age()
+        rename = Path.rename
+
+        def refused(path: Path, to: Path) -> Path:
+            if path == bad:
+                raise PermissionError(13, "Permission denied", str(path))
+            return rename(path, to)
+
+        with mock.patch.object(Path, "rename", refused):
+            self.assertIn(f"could not check {bad}", self.prune(code=1))
+        self.assertEqual([p.name for p in (self.root / "code").iterdir()], ["robot_rl-a"])
 
     def test_a_second_prune_within_a_day_needs_force(self) -> None:
         self.prune()
