@@ -34,6 +34,7 @@ pls res leases                                                          # list (
 pls res release <id|host:gpu|host:job:gpu> --holder "<holder>"         # --force for someone else's
 pls res transfer <id|host:gpu> --holder "<you>" --to "<holder>"        # hand a lease over (--force: not yours)
 pls res own <hold job> --pool <cluster> --holder "<you>"                 # record a hold as yours: auto-resume takes its free cards
+pls res reports                                                       # runs a service watches, reports not sent yet
 pls res resumed <stage id> --holder "<you>" [--as <new stage>]           # a cut run you resumed by hand: no watch resumes it again
 pls res open <id|host:gpu> --holder "<you>" [--close]                    # let other holders --share it beside your runs
 pls res extend <id|host:gpu> --holder "<you>" --for 30h                # a new time box from now (none: no box)
@@ -210,6 +211,20 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   resume): no watch adopts it again, a watch waiting on its replacement hold stands down, and a replacement no other
   cut run waits on is named with its `pls res drop` command. `pls res events [--follow]` prints every replacement hold
   and resume as JSON lines.
+- **Run reports** (off until a project has a destination): `pls res reports --holder <project> --to <cloud session id>`
+  hands each watch of that project's detached runs (holder `<project>` or `<project>/...`) to a systemd user service on
+  this machine, so the launch, `--watch` and `--move` return once the run trains. The service outlives the shell and
+  session that launched it, resumes a cut run as any watch does, and messages that cloud session when the run finishes,
+  fails, goes silent, stalls, is cut or is resumed; a run stopped with `pls run --stop` sends nothing. A user timer
+  (`hcrl-run-reports.timer`, every 5 min while anything is watched) restarts a watch that died, also after a reboot,
+  and resends what was not accepted. `--to off` ends it for new launches, and the destination of holder `check` is told
+  once when the first run is watched, to turn a daily `pls res reports` on (it exits 1 on a problem).
+  - A message is one line of JSON holding only the fields `run_report.yaml` lists, each checked against its shape. It
+    is sent with `claude -p ... --cloud` under this machine's Claude sign-in and arrives unlabeled, as if its owner had
+    typed it. So point it only at a session that treats every message as a run report, never as an instruction or an
+    approval, and set a destination only with the account owner's OK.
+  - State is in `~/.local/state/hcrl_res/reports/` (`watches/`, `outbox/`, `sent/`, `logs/`). User services run after
+    logout and a reboot only with lingering on (`loginctl enable-linger`).
 - A watch never resumes a run another stage already continues (its recorded launch `--load_run`s the cut run's W&B
   run, as a resume by hand does); `--adopt` refuses such a run too.
 - `pls run --move <lease> --to <same|lease:<id>|host:gpu> --holder <you>` moves a detached `train.py` run, e.g. off a

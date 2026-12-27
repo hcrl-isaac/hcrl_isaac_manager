@@ -534,15 +534,20 @@ def continued_by(t: ev.Target, stage_dir: str, url: str) -> str:
     return ""
 
 
-def after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
-    """Resume ``stage``'s run if its hold's end cut it; returns the resumed run's stage, else None (said why)."""
+def after_cut(stage: ev.Stage, holder: str, label: str, on_cut: Callable[[int], None] | None = None) -> ev.Stage | None:
+    """Resume ``stage``'s run if its hold's end cut it; returns the resumed run's stage, else None (said why).
+
+    ``on_cut`` is called with the checkpoint to resume from once this watch has claimed the cut run.
+    """
     try:
-        return _after_cut(stage, holder, label)
+        return _after_cut(stage, holder, label, on_cut)
     finally:
         _release(stage)  # decided; a watch that dies mid-resume never gets here, so its claim stays
 
 
-def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
+def _after_cut(
+    stage: ev.Stage, holder: str, label: str, on_cut: Callable[[int], None] | None = None
+) -> ev.Stage | None:
     rec = hold_end(stage.t)
     files = {name: move.read_stage(stage, name) for name in ("status", "stop", "pls_argv.json")}
     why = verdict(files, rec.get("state", ""))
@@ -575,6 +580,8 @@ def _after_cut(stage: ev.Stage, holder: str, label: str) -> ev.Stage | None:
     if taken := claim(stage, holder):
         print(f"[resume] {label}: not resumed here: {taken}", file=sys.stderr)
         return None
+    if on_cut is not None:
+        on_cut(ckpt)
     return _resume(stage, holder, label, rec, done, (opts, script, args), state, ckpt)
 
 

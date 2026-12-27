@@ -420,7 +420,12 @@ def watch(stage: Stage, run: str, target: int, label: str, launch: Callable = su
     """Watch the run's log to its end with watch_run.sh and return its exit status (0 only once it finished).
 
     A SLURM run its hold's end cut short (walltime, node failure) is resumed on a replacement hold and watched on.
+    When the holder's project gets run reports, a service takes the watch over and this returns 0 at once.
     """
+    import run_report
+
+    if run_report.hand_over(stage, run, target, holder):
+        return 0
     return resume_cut(stage, _watch_once(stage, run, target, label, launch), label, launch, holder)
 
 
@@ -511,8 +516,10 @@ def rewatch(
         holder: The runs' holder, who may resume a run its hold's end cut short.
 
     Returns:
-        0 once every run finished; otherwise the worst watch's exit status.
+        0 once every run finished or went to a service (`run_report`); otherwise the worst watch's exit status.
     """
+    import run_report
+
     codes: dict[str, int] = {}
 
     def one(lease_id: str, stage: Stage, delay: float) -> None:
@@ -528,6 +535,8 @@ def rewatch(
         if arm is not None and run and wants_recorder(stage):
             print(f"[res] {label}: its launch armed no recorder yet; arming one", file=sys.stderr)
             arm(stage, run)
+        if run_report.hand_over(stage, run, target, holder):
+            return  # its service reports the end, so there is no verdict here
         codes[label] = watch(stage, run, target, label, launch=launch, holder=holder)
 
     threads = [
