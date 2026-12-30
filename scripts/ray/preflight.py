@@ -4,11 +4,11 @@ worktree set) holds other data than that artifact, which the job would silently 
 Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every
 ``style_data`` dir from their upload (scripts/ray/tools/*.template.yaml), which keeps the py_modules zip under Ray's
 100 MiB limit; the container then fetches them as artifacts by rel_path. An entry with no artifact would only fail
-inside the job, so this checks every such entry in the sources the job mounts. When one fails, the job's cfgs are built
-(job_cfg.py) and only the entries they reference count: the job fetches no others.
+inside the job, so this checks every such entry in the sources the job mounts. When one fails for a train or bench job,
+its cfgs are built (job_cfg.py) and only the entries they reference count.
 
 Usage:
-    python scripts/ray/preflight.py <the job's arguments>
+    python scripts/ray/preflight.py <ray_interface.sh command> <its arguments>
 """
 
 from __future__ import annotations
@@ -34,6 +34,9 @@ ARTIFACT_EXCLUDES = ("**/policies/*/*/*", "**/style_data/**")
 # other excludes every job template must carry: gitignored session docs, and git state (which collides on the worker)
 UPLOAD_EXCLUDES = ("**/.claude/**", "**/.git")
 
+# the ray_interface.sh commands whose scripts build their cfgs as job_cfg.py does; a `run` script may replay a run's
+# dumped cfgs or edit its own
+CFG_COMMANDS = ("job", "job_distributed", "bench")
 CFG_TIMEOUT_S = 300  # a cfg build takes well under a minute
 
 sys.path.insert(0, os.path.join(MANAGER_DIR, "scripts"))
@@ -154,7 +157,7 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
             jobs[-1].append(token)
     jobs = [job for job in jobs if job]
     if not jobs or not all(parse_job(job)[0].task for job in jobs):
-        print("[WARN] preflight: the job names no --task to tell which entries it needs; checking all.",
+        print("[WARN] preflight: cannot tell which entries this job needs (a script, or no --task); checking all.",
               file=sys.stderr)  # fmt: skip
         return None
     print("[INFO] preflight: building the job's cfgs to see which entries it needs...", flush=True)
@@ -190,12 +193,14 @@ def needed(rels: list[str], job_args: tuple[str, ...], wt: str) -> list[str]:
     return used
 
 
-def main(job_args: tuple[str, ...] = ()) -> None:
+def main(command: str = "", *args: str) -> None:
     """Exit 1 listing each artifact-only entry the job needs with no artifact; warn and pass if W&B cannot be read.
 
     Args:
-        job_args: The arguments of the job command.
+        command: The ray_interface.sh command; entries the job does not use are told apart only for ``CFG_COMMANDS``.
+        args: The command's arguments.
     """
+    job_args = args if command in CFG_COMMANDS else ()
     wt = os.environ.get("WT", "")
     sources = mounted_sources(wt)
     from_wt = {repo for src, repo in sources if wt and src.endswith(os.path.join("worktrees", wt))}
@@ -273,4 +278,4 @@ def _check_worktree_data(entries: list[tuple[str, str]], wt: str, job_args: tupl
 
 
 if __name__ == "__main__":
-    main(tuple(sys.argv[1:]))
+    main(*sys.argv[1:])

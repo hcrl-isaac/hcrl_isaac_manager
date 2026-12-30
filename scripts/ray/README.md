@@ -63,10 +63,11 @@ blow Ray's size limit) and fetched at runtime as W&B artifacts instead. `pls upl
 them, and every Ray run refreshes the ones present locally. Before
 submitting, a pre-flight (`scripts/ray/preflight.py`) fails naming any excluded entry (every exported policy,
 `**/policies/<task>/<robot>/<name>` whether a dir or a file, and `**/style_data`) that the job needs and that has no
-artifact at its path, with the command to publish it. What a job needs is what its `--task` cfgs reference, with its
-overrides; a script run without `--task`, or a job whose cfgs cannot be built, is checked against every entry in the
-mounted sources. A new export therefore needs publishing before the first Ray job that uses it; Ray's 100 MiB
-`py_modules` limit is why exports cannot ship with the code:
+artifact at its path, with the command to publish it. A `train` or `bench` job needs what
+its `--task` cfgs reference, with its overrides. A `<repo>/<path>.py` script can load other cfgs than its task's, so it
+is checked against every entry in the mounted sources, as is a job without `--task` or whose cfgs cannot be built.
+A new export therefore needs publishing before the first Ray job that uses it; Ray's 100 MiB `py_modules` limit is why
+exports cannot ship with the code:
 
 ```bash
 pls upload-artifacts --list                         # what is published, and where it resolves

@@ -159,7 +159,7 @@ case "$command" in
         venv_py="$WORKSPACE_DIR/ilab/bin/python"
         [ -x "$venv_py" ] || venv_py="python3"
         ( mgr="$WORKSPACE_DIR"; set -a; [ -f "$mgr/scripts/.env.wandb" ] && . "$mgr/scripts/.env.wandb"
-          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" "$@" ) || exit 1
+          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" "$command" "$@" ) || exit 1
         ;;
 esac
 
