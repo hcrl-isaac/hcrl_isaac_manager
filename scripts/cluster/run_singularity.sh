@@ -144,8 +144,9 @@ if [ "$CPU_ONLY" = true ]; then
         mkdir -p "$CLUSTER_ISAACLAB_DIR/ext-builds"
         EXT_BINDS="$EXT_BINDS -B $CLUSTER_ISAACLAB_DIR/ext-builds:/workspace/ext-builds:rw"
         EXT_BINDS="$EXT_BINDS -B $SCRIPT_DIR/tools/build_ext.sh:/usr/local/bin/build-ext:ro"
-        BUILD='ext="$(bash /usr/local/bin/build-ext /workspace/ext/hcrl_retargeting/cafe_mpc /workspace/ext-builds)" || exit 1; '
+        BUILD='if ext="$(bash /usr/local/bin/build-ext /workspace/ext/hcrl_retargeting/cafe_mpc /workspace/ext-builds)"; then '
         BUILD+='export PYTHONPATH="$ext${PYTHONPATH:+:$PYTHONPATH}"; '
+        BUILD+='else echo "[run_singularity] WARNING: cafe_mpc did not build; a job that imports it will fail" >&2; fi; '
     fi
 else
     NV="--nv"

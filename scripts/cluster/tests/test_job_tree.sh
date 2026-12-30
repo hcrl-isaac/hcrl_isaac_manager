@@ -78,6 +78,9 @@ check "--cmd keeps the command's quoting in the job's env file" \
     "[ \"\$(source \"\$(ls -td '$T'/remote/jobs/zz-*/ | head -1)scripts/cluster/.env.cluster\"; eval \"set -- \$CLUSTER_JOB_COMMAND\"; echo \"\$3\")\" = 'echo \"\$HOME\"  two' ]"
 check "and submits without script arguments" "grep -Eqx 'args [^ ]+ hcrl-isaac *' '$T/submitted'"
 check "the extension builder goes along" "[ -f \"\$(ls -td '$T'/remote/jobs/zz-*/ | head -1)scripts/cluster/tools/build_ext.sh\" ]"
+job --tree pin --script /workspace/ext/x/scripts/train.py -- --cmd 1.2 0 > "$T/out7" 2>&1
+check "after -- a script keeps its own --cmd" \
+    "grep -Eqx 'args [^ ]+ hcrl-isaac --cmd 1.2 0' '$T/submitted' && ! grep -q CLUSTER_JOB_COMMAND \"\$(ls -td '$T'/remote/jobs/zz-*/ | head -1)scripts/cluster/.env.cluster\""
 sed -i 's|^CLUSTER_PYTHON_EXECUTABLE=.*|CLUSTER_PYTHON_EXECUTABLE="scripts/other.py"|' "$T/scripts/cluster/config/zz/.env.cluster"
 rm -f "$T/submitted"
 job --tree pin --script /workspace/ext/x.py > "$T/out5" 2>&1

@@ -57,6 +57,12 @@ class MergeSubmitTest(unittest.TestCase):
         self.text, self.lost = merge_submit(OLD_JOB, NEW_JOB)
         self.lines = self.text.splitlines()
 
+    def test_a_cpu_only_profile_drops_the_old_gpu_request(self) -> None:
+        text, lost = merge_submit(OLD_JOB, NEW_JOB, cpu_only=True)
+        self.assertNotIn("--gpus-per-node", text)
+        self.assertIn("#SBATCH --gpus-per-node=4", lost)
+        self.assertIn("#SBATCH --exclusive", text)
+
     def test_prompted_flags_take_the_new_value(self) -> None:
         self.assertIn("#SBATCH -p new-queue", self.lines)
         self.assertIn("#SBATCH --time=24:00:00", self.lines)

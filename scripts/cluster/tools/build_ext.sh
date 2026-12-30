@@ -7,17 +7,21 @@ src="${1%/}" cache="$2"
 name="$(basename "$src")"
 py="${VIRTUAL_ENV:-/opt/isaaclab-venv}/bin/python"
 
-# the build is -march=native, so one from another CPU generation (Skylake, Ice Lake, Arm) must never be reused
+# -march=native and linked to the image's Pinocchio: a build for another CPU type or image must never be reused
 key="$({
     uname -m
     "$py" --version
+    uv pip freeze -q --python "$py" | grep -E '^(pin|libpinocchio|cmeel.*)==' || true
     grep -m1 -E '^(flags|Features)[[:space:]]*:' /proc/cpuinfo || true
     cd "$src" && find . -type f -not -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
 } | sha256sum | cut -c1-12)"
 dest="${cache}/${name}-${key}"
 
-# imported, not just present: a scratch purge can take single files out of a build
-usable() { PYTHONPATH="$1:${PYTHONPATH:-}" "$py" -c "import ${name}._core" 2>&1; }
+# every file still there (a scratch purge takes single ones) and the extension loads
+usable() {
+    (cd "$1" && while IFS= read -r f; do [ -e "$f" ] || exit 1; done < .files) &&
+        PYTHONPATH="$1:${PYTHONPATH:-}" "$py" -c "import ${name}._core" 2>&1
+}
 
 if [ -d "$dest" ] && usable "$dest" >/dev/null; then
     echo "[build_ext] using ${dest}" >&2
@@ -33,6 +37,7 @@ cp -r "$src" "$work/"  # staged trees are never written
 uv pip install -q --python "$py" --no-deps --target "$part" "$work/$name" >&2
 # the extension finds Pinocchio at ../cmeel.prefix, which the image's venv holds
 [ -e "$part/cmeel.prefix" ] || ln -s "$("$py" -c 'import cmeel, os; print(os.path.dirname(os.path.dirname(cmeel.__file__)))')/cmeel.prefix" "$part/"
+(cd "$part" && find . -type f -not -name '.*' -not -path '*/__pycache__/*' > "$work/files" && mv "$work/files" .files)
 usable "$part" >&2 || { echo "[build_ext] ${name} built but does not import" >&2; exit 1; }
 chmod 755 "$part"
 # two jobs may build at once: the first rename wins, and a build that no longer imports is moved out of the way

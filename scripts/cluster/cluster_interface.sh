@@ -167,6 +167,7 @@ cmd_job() {  # job [--tree NAME] [--script PATH] [args] | --cmd COMMAND [args]: 
                     tree_name="$2"; shift 2 ;;
             --script) [ -n "${2:-}" ] || { echo "[ERROR] --script needs the script's path in the container" >&2; exit 1; }
                       script="$2"; shift 2 ;;
+            --) shift; break ;;
             --cmd) shift; [ $# -gt 0 ] || { echo "[ERROR] --cmd needs a command" >&2; exit 1; }
                    # goes in the job's env file: sbatch, the job script and the container's shell would each re-split it
                    command="$(printf '%q ' "$@")"; set --; break ;;

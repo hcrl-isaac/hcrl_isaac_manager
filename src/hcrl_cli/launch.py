@@ -54,10 +54,10 @@ scripts (the same on every target):
                    or in a batch job, which run only workspace repos' files)
 
 --cmd runs the words after -- as a command instead (e.g. `--cmd -- nvidia-smi`, `--cmd -- python -m pkg`): here from
-where you are, on a card from the box workspace (a SLURM card: the run's work dir), with the ilab venv first on PATH
-(the container's python on SLURM; a batch job starts in hcrl_isaaclab). The box workspace's resources/ are that box's own checkouts, not the code the run
-shipped: $PLS_RESOURCES is the dir holding the staged repos, e.g. `--cmd -- bash -c 'cd "$PLS_RESOURCES/ssti_tasks" &&
-python -m pytest'`. Ray runs python scripts only.
+where you are, on a card from the box workspace (a SLURM card: the run's work dir; a batch job: hcrl_isaaclab), with
+the ilab venv first on PATH (the container's python on SLURM). The box workspace's resources/ are that box's own
+checkouts, not the code the run shipped: $PLS_RESOURCES is the dir holding the staged repos, e.g.
+`--cmd -- bash -c 'cd "$PLS_RESOURCES/ssti_tasks" && python -m pytest'`. Ray runs python scripts only.
 
 On a card, {DEVICE} in the script's arguments becomes the leased card's torch device (`--device {DEVICE}`): boxes
 pin cards differently, so a hand-written cuda:N that is not the card is refused.
@@ -349,6 +349,7 @@ def _batch(on: str, wt: str, tree: str, run: list[str], command: bool = False) -
         rel = _repo_script(script, "--batch")
         # the container starts in hcrl_isaaclab; the profile's own train.py stays as is, any other script replaces it
         job_script = [] if rel == f"{CORE}/scripts/train.py" else ["--script", f"/workspace/ext/{rel}"]
+        job_script.append("--")  # the script's own --cmd, --tree or --script is not the job's
     infra._connected(on, "run --batch")
     if tree and wt:
         sys.exit("[pls] run --batch: --tree runs a staged tree as is; --wt stages a worktree set, so pass one")

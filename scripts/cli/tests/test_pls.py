@@ -349,9 +349,9 @@ class BatchTest(unittest.TestCase):
 
     def test_batch_submits_train_on_the_profile(self) -> None:
         h = self._pls("--on", "delta", "--batch", "--", "train", "--task", "T")
-        self.assertEqual((h.cmd, h.env), ([launch.SLURM_BACKEND, "job", "--task", "T"], {"CLUSTER": "delta"}))
+        self.assertEqual((h.cmd, h.env), ([launch.SLURM_BACKEND, "job", "--", "--task", "T"], {"CLUSTER": "delta"}))
         h = self._pls("--on", "delta", "--batch", "--tree", "nightly", "--", "train")
-        self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "nightly"])
+        self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "nightly", "--"])
         self.run.assert_not_called()
 
     def test_a_worktree_set_is_staged_as_its_own_tree_first(self) -> None:
@@ -359,7 +359,7 @@ class BatchTest(unittest.TestCase):
         self.run.assert_called_once_with(
             ["bash", launch.DEV_BACKEND, "stage", "feat", "robot_rl=/w/robot_rl"], env={"CLUSTER": "delta"}
         )
-        self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "feat", "--task", "T"])
+        self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "feat", "--", "--task", "T"])
         used = {"robot_rl": "/w/robot_rl", "fbexplore_tasks": "/m/fbexplore_tasks"}
         self.note_unused.assert_called_once_with("/m", "feat", used, builds=False)
 
@@ -367,7 +367,15 @@ class BatchTest(unittest.TestCase):
         h = self._pls("--on", "delta", "--batch", "--", "census", "--n", "2")
         self.assertEqual(
             h.cmd,
-            [launch.SLURM_BACKEND, "job", "--script", "/workspace/ext/hcrl_isaaclab/scripts/census.py", "--n", "2"],
+            [
+                launch.SLURM_BACKEND,
+                "job",
+                "--script",
+                "/workspace/ext/hcrl_isaaclab/scripts/census.py",
+                "--",
+                "--n",
+                "2",
+            ],
         )
         Path(self.tmp.name, "resources", "robot_rl").mkdir(parents=True)
         with mock.patch.object(launch, "ROOT", Path(self.tmp.name)):
@@ -387,7 +395,9 @@ class BatchTest(unittest.TestCase):
 
     def test_a_cpu_only_profile_runs_batch_jobs_only(self) -> None:
         Path(self.tmp.name, "scripts/cluster/config/skx").mkdir()
-        Path(self.tmp.name, "scripts/cluster/config/skx/.env.cluster").write_text("CLUSTER_CPU_ONLY=true\n")
+        Path(self.tmp.name, "scripts/cluster/config/skx/.env.cluster").write_text(
+            "export CLUSTER_CPU_ONLY=true  # skx\n"
+        )
         self._pls("--on", "skx", "--batch", "--wt", "feat", "--cmd", "--", "python", "-m", "pkg")
         self.assertEqual(self.note_unused.call_args.kwargs, {"builds": True})
         self._refused("--on", "skx", "--holder", "me", "--", "census")

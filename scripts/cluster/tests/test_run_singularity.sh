@@ -63,7 +63,8 @@ check "its artifacts dir and builds outlive the job" \
 check "and the node's scratch is cleaned" '[ -z "$(ls -A "$T/tmp")" ]'
 touch "$T/nobuild"
 run "CLUSTER_CPU_ONLY=true"
-check "a failed build fails the job before the command runs" '[ $rc -ne 0 ] && ! grep -q "^word" "$T/out"'
+check "a failed build warns and runs the command without it" \
+    '[ $rc -eq 0 ] && grep -q "cafe_mpc did not build" "$T/out" && has "pythonpath none" && has "word [scripts/train.py]"'
 
 run ""
 check "a GPU job runs the profile's script with its arguments" \

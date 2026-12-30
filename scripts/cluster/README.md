@@ -73,7 +73,8 @@ pls run --on stampede3-skx --batch --cmd -- python -m holosoma_retargeting ... /
 - The job runs in the same image with no GPU (`CUDA_VISIBLE_DEVICES=""`), no driver libraries and no Isaac Sim caches.
 - `hcrl_retargeting`'s `cafe_mpc` is built from the staged tree (a `--wt` set's worktree included) by the first job
   on each CPU type (`tools/build_ext.sh`, ~2 min, needs the node's internet access), into
-  `CLUSTER_ISAACLAB_DIR/ext-builds`; later jobs reuse it. Nothing here is x86-only.
+  `CLUSTER_ISAACLAB_DIR/ext-builds`; later jobs reuse it. If the
+  build fails, the job warns and runs without it. Untested on arm64 nodes.
 - TACC gives a job whole nodes: have one job work through many clips across its cores. `OMP_NUM_THREADS` is the
   profile's core count, so a job starting its own worker processes should lower it.
 

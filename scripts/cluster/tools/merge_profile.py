@@ -12,6 +12,7 @@ PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH", "C
 PROMPTED_FLAGS = {"-p", "-A", "-n", "-c", "-t", "--mail-user"}
 # Keys derived from a prompt answer: they take the new value when that answer changed.
 DERIVED_KEYS = {"CLUSTER_ISAAC_SIM_CACHE_DIR": "CLUSTER_SIF_PATH", "OMP_NUM_THREADS": "-c"}
+GPU_FLAGS = {"--gres", "--gpus", "-G", "--gpus-per-node", "--gpus-per-task", "--gpus-per-socket"}
 KEY_RE = re.compile(r"^([A-Z_][A-Z0-9_]*)=")
 # Aliases and mutually exclusive flags share one key, so an old `--mem=0` replaces the template's `--mem-per-cpu`.
 FLAG_GROUPS = {
@@ -105,12 +106,13 @@ def merge_env(old: str, new: str, follow: set[str] = frozenset()) -> str:
     return "\n".join(out) + "\n"
 
 
-def merge_submit(old: str, new: str) -> tuple[str, list[str]]:
+def merge_submit(old: str, new: str, cpu_only: bool = False) -> tuple[str, list[str]]:
     """Keep old #SBATCH lines for non-prompted flags, carry over flags and module lines the template lacks.
 
     Args:
         old: Previous submit_job_slurm.sh text.
         new: Regenerated submit_job_slurm.sh text.
+        cpu_only: The new profile's queue has no GPUs, so old GPU requests are left out.
 
     Returns:
         The merged text and the old lines (commands, #SBATCH or module lines) that are not in it.
@@ -130,6 +132,8 @@ def merge_submit(old: str, new: str) -> tuple[str, list[str]]:
             line = old_mods.get(mod, line)
         out.append(line)
     extra_flags = [ln for ln in old_lines if sbatch_flags(ln) and not set(sbatch_flags(ln)) & new_flags]
+    if cpu_only:
+        extra_flags = [ln for ln in extra_flags if not set(sbatch_flags(ln)) & GPU_FLAGS]
     extra_mods = [line for m, line in old_mods.items() if m not in new_mods]
     if extra_flags:
         last = max(i for i, line in enumerate(out) if sbatch_flags(line))
@@ -170,7 +174,8 @@ def main() -> None:
         follow = {key for key, source in DERIVED_KEYS.items() if changed[source]}
         env_new.write_text(merge_env(old_env, new_env, follow))
     if old_job:
-        text, lost = merge_submit(old_job, job_new.read_text())
+        cpu_only = "CLUSTER_CPU_ONLY=true" in env_new.read_text().splitlines()
+        text, lost = merge_submit(old_job, job_new.read_text(), cpu_only)
         job_new.write_text(text)
         for line in lost:
             print(f"[WARN] not carried over from the old submit_job_slurm.sh: {line}")

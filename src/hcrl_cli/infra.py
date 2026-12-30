@@ -4,7 +4,6 @@ upload-artifacts. Every cluster command names its cluster with `--on <name>` (a 
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +37,10 @@ def profiles() -> list[str]:
 def cpu_only(profile: str) -> bool:
     """Whether a profile submits to a queue without GPUs (``CLUSTER_CPU_ONLY=true``): it runs batch jobs only."""
     env = _profile_dir() / profile / ".env.cluster"
-    return env.is_file() and any(re.fullmatch(r"CLUSTER_CPU_ONLY=[\"']?true[\"']?", x.strip()) for x in env.open())
+    if not env.is_file():
+        return False
+    script = 'source "$1" >/dev/null 2>&1; printf %s "${CLUSTER_CPU_ONLY:-}"'  # as the job reads it
+    return subprocess.run(["bash", "-c", script, "_", str(env)], capture_output=True, text=True).stdout == "true"
 
 
 def _usage(verb: str, usage: str, text: str) -> None:

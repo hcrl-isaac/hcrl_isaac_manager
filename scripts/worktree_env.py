@@ -54,7 +54,8 @@ SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting", "hcrl_retargeting": "holos
 # robot deployment repos that hcrl_sim2real's deploy sim reads, shipped but never installed or imported: repo -> the
 # variable a run finds it by
 DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
-# packages with a compiled extension: the build installed in the venv is imported, whatever worktree a set has
+# packages with a compiled extension: a run imports the venv's build, not a worktree's (a CPU-only batch job builds its
+# own)
 BUILT_PACKAGES = {"hcrl_retargeting": "cafe_mpc"}
 # a renamed project's old task repo -> its current one: a set's worktree under the old checkout stands in for the new
 LEGACY_REPOS = {f"{old}_tasks": f"{new}_tasks" for old, new in RENAMED_PROJECTS.items()}
