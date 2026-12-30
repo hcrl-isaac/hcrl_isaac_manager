@@ -158,7 +158,7 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
               file=sys.stderr)  # fmt: skip
         return None
     print("[INFO] preflight: building the job's cfgs to see which entries it needs...", flush=True)
-    path = os.pathsep.join(p for p in (select(wt)[0], os.environ.get("PYTHONPATH", "")) if p)
+    path = os.pathsep.join(p for p in (select(wt)[0] if wt else "", os.environ.get("PYTHONPATH", "")) if p)
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_cfg.py")
     blobs = []
     for job in jobs:
