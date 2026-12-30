@@ -28,6 +28,17 @@ check "update succeeds" "grep -q 'Wrote cluster profile' '$T/out'"
 check "variable paths kept as written" "grep -qx 'CLUSTER_ISAACLAB_DIR=\${BASE}/isaaclab' '$P/.env.cluster'"
 check "paths expand as before" "[ \"\$(expanded)\" = '$before' ]"
 check ".backup/ holds the profile just written" "cmp -s '$P/.env.cluster' '$P/.backup/.env.cluster'"
+check "a profile with GPUs stays one" "grep -qx 'CLUSTER_CPU_ONLY=false' '$P/.env.cluster' && grep -qx '#SBATCH -n 2' '$P/submit_job_slurm.sh'"
+
+add() { bash "$T/scripts/cluster/add_cluster.sh" "$@" >> "$T/out" 2>&1; }
+C="$T/scripts/cluster/config/cpu"
+printf '%s\n' me@stampede3.tacc.utexas.edu /work/me /scratch/me me@x.edu skx ABC12345 0 48 24:00:00 | add cpu
+check "0 GPUs makes a CPU-only profile: one task with the node's cores" \
+    "grep -qx 'CLUSTER_CPU_ONLY=true' '$C/.env.cluster' && grep -qx '#SBATCH -n 1' '$C/submit_job_slurm.sh' && grep -qx '#SBATCH --cpus-per-task=48' '$C/submit_job_slurm.sh'"
+printf '\n\n\n\n\n\n\n\n\n' | add --update cpu
+check "and an update with the defaults keeps it one" "grep -qx 'CLUSTER_CPU_ONLY=true' '$C/.env.cluster'"
+printf '\n\n\n\n\n\n4\n\n\n' | add --update cpu
+check "until it is given GPUs" "grep -qx 'CLUSTER_CPU_ONLY=false' '$C/.env.cluster' && grep -qx '#SBATCH -n 4' '$C/submit_job_slurm.sh'"
 if [ "$fails" -ne 0 ]; then
     echo "--- output"; cat "$T/out"; echo "--- env"; cat "$P/.env.cluster"
     exit 1

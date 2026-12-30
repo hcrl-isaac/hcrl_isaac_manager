@@ -151,7 +151,7 @@ submit_job() {
         "cd $CLUSTER_ISAACLAB_DIR && bash scripts/cluster/config/${CLUSTER}/${job_script} \"$CLUSTER_ISAACLAB_DIR\" hcrl-isaac ${*}"
 }
 
-cmd_job() {  # job [--tree NAME] [--script PATH] [args]: a batch job on a staged tree (default: the workspace as `default`)
+cmd_job() {  # job [--tree NAME] [--script PATH] [args] | --cmd COMMAND [args]: on a staged tree (default: the workspace)
     source_cluster_env
     [ -f "$SCRIPT_DIR/../.env.wandb" ] || {
         echo "[ERROR] scripts/.env.wandb not found: a job without W&B credentials cannot log. Create it from" \
@@ -160,13 +160,16 @@ cmd_job() {  # job [--tree NAME] [--script PATH] [args]: a batch job on a staged
     }
     # the API key: owner-only here, which the copy below carries to the cluster
     chmod go-rwx "$SCRIPT_DIR/../.env.wandb"
-    local tree_name="" script="" dev="$SCRIPT_DIR/cluster_dev/cluster_dev.sh"
+    local tree_name="" script="" command="" dev="$SCRIPT_DIR/cluster_dev/cluster_dev.sh"
     while [ $# -gt 0 ]; do
         case "$1" in
             --tree) [ -n "${2:-}" ] || { echo "[ERROR] --tree needs a tree name or <name>-<fingerprint>" >&2; exit 1; }
                     tree_name="$2"; shift 2 ;;
             --script) [ -n "${2:-}" ] || { echo "[ERROR] --script needs the script's path in the container" >&2; exit 1; }
                       script="$2"; shift 2 ;;
+            --cmd) shift; [ $# -gt 0 ] || { echo "[ERROR] --cmd needs a command" >&2; exit 1; }
+                   # goes in the job's env file: sbatch, the job script and the container's shell would each re-split it
+                   command="$(printf '%q ' "$@")"; set --; break ;;
             *) break ;;
         esac
     done
@@ -192,12 +195,15 @@ cmd_job() {  # job [--tree NAME] [--script PATH] [args]: a batch job on a staged
     ssh "${SSH_OPTS[@]}" "$CLUSTER_LOGIN" "mkdir -p '${job_dir%/*}' && mkdir '${job_dir}' && \
         mkdir -p '${job_dir}/scripts/cluster/config/${CLUSTER}' && ln -s '${tree}/resources' '${job_dir}/resources'" < /dev/null || exit 1
     local f
-    rsync -t -e "ssh ${SSH_OPTS[*]}" "$SCRIPT_DIR/run_singularity.sh" "$CLUSTER_LOGIN:${job_dir}/scripts/cluster/" || exit 1
+    # -R with /./ keeps tools/ in front of build_ext.sh
+    rsync -tR -e "ssh ${SSH_OPTS[*]}" "$SCRIPT_DIR/./run_singularity.sh" "$SCRIPT_DIR/./tools/build_ext.sh" \
+        "$CLUSTER_LOGIN:${job_dir}/scripts/cluster/" || exit 1
     for f in "$CONFIG_DIR/${CLUSTER}"/submit_job_*.sh; do
         [ -f "$f" ] && { rsync -t -e "ssh ${SSH_OPTS[*]}" "$f" "$CLUSTER_LOGIN:${job_dir}/scripts/cluster/config/${CLUSTER}/" || exit 1; }
     done
     local job_env; job_env="$(mktemp)"
-    { cat "$CLUSTER_ENV_FILE"; printf 'CLUSTER_PYTHON_EXECUTABLE=%q\n' "$exe"; } > "$job_env"
+    { cat "$CLUSTER_ENV_FILE"; printf 'CLUSTER_PYTHON_EXECUTABLE=%q\n' "$exe"
+        [ -z "$command" ] || printf 'CLUSTER_JOB_COMMAND=%q\n' "$command"; } > "$job_env"
     rsync -t -e "ssh ${SSH_OPTS[*]}" "$job_env" "$CLUSTER_LOGIN:${job_dir}/scripts/cluster/.env.cluster" || { rm -f "$job_env"; exit 1; }
     rm -f "$job_env"
     rsync -tp -e "ssh ${SSH_OPTS[*]}" "$SCRIPT_DIR/../.env.wandb" "$CLUSTER_LOGIN:${job_dir}/scripts/cluster/.env.wandb" || exit 1
@@ -297,6 +303,7 @@ case "$cmd" in
         echo "  pls setup --add <name> [--update]                    create or regenerate a profile"
         echo "  pls jobs --on <cluster> [list|logs <job>|stop <job>]  this profile's batch jobs"
         echo "  pls run --on <cluster> --batch [--tree N | --wt S] -- <script> [args]  submit one"
+        echo "  pls run --on <cluster> --batch --cmd -- <command> [args]  submit one running a command"
         ;;
     *) echo "[ERROR] unknown command '$cmd' (try: help)" >&2; exit 1 ;;
 esac

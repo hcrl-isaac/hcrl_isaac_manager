@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-from hcrl_cli import proc
+from hcrl_cli import infra, proc
 from hcrl_cli.proc import ROOT, VENV, VENV_PY, handoff
 
 CARD_CMD = ("python3", "scripts/cluster/res/evaluate.py")  # leases the card, ships code + checkpoints, runs
@@ -28,6 +28,7 @@ USAGE = """pls run <script> [args]
        pls run [--on TARGET] [--wt NAME] [card options] -- <script> [args]
        pls run [--on TARGET] [--wt NAME] [card options] --cmd -- <command> [args]
        pls run --on CLUSTER --batch [--tree N | --wt NAME] -- <script> [args]
+       pls run --on CLUSTER --batch [--tree N | --wt NAME] --cmd -- <command> [args]
        pls run --stop LEASE --holder YOU    (stop a --detach run on that lease and release the lease)
        pls run --stop --stage ID --on CLUSTER|HOST --holder YOU    (stop your run no lease records any more)
        pls run --stop LEASE --holder YOU --stage ID    (stop only that run; the lease keeps its other runs)
@@ -54,7 +55,7 @@ scripts (the same on every target):
 
 --cmd runs the words after -- as a command instead (e.g. `--cmd -- nvidia-smi`, `--cmd -- python -m pkg`): here from
 where you are, on a card from the box workspace (a SLURM card: the run's work dir), with the ilab venv first on PATH
-(the container's python on SLURM). The box workspace's resources/ are that box's own checkouts, not the code the run
+(the container's python on SLURM; a batch job starts in hcrl_isaaclab). The box workspace's resources/ are that box's own checkouts, not the code the run
 shipped: $PLS_RESOURCES is the dir holding the staged repos, e.g. `--cmd -- bash -c 'cd "$PLS_RESOURCES/ssti_tasks" &&
 python -m pytest'`. Ray runs python scripts only.
 
@@ -73,7 +74,10 @@ CPU-only runs (--cpus N, --on <ssh host>): no card is leased; the run sees no GP
 pinned to N of the box's cores at nice 10 with OMP/MKL/OPENBLAS/NUMEXPR threads N, and its lease (<host>:cpu) lasts
 as long as the run. Your CPU runs on a box hold at most half its cores (or the pool's cpu_budget). {DEVICE} is
 refused; SLURM and Ray allocate CPUs themselves and refuse it. E.g.
-  pls run --on <host> --cpus 24 --root <root> --detach --cmd -- python -m holosoma_retargeting ..."""
+  pls run --on <host> --cpus 24 --root <root> --detach --cmd -- python -m holosoma_retargeting ...
+On SLURM, a CPU queue is a profile of its own (`pls setup --add <name>`, 0 GPUs per node), for batch jobs only: a job
+gets the profile's CPUs, no GPU, and cafe_mpc built for its node. Results in /workspace/artifacts outlive the job. E.g.
+  pls run --on <cpu profile> --batch --cmd -- python -m holosoma_retargeting ..."""
 
 
 def parser() -> argparse.ArgumentParser:
@@ -95,7 +99,7 @@ def parser() -> argparse.ArgumentParser:
         " hcrl_sim2real or holosoma worktree in the set is used too",
     )
     p.add_argument("--cmd", action="store_true", help="the words after -- are a command, not a script")
-    p.add_argument("--batch", action="store_true", help="submit a batch job on SLURM cluster TARGET (train only)")
+    p.add_argument("--batch", action="store_true", help="submit a batch job on SLURM cluster TARGET")
     p.add_argument(
         "--tree", default="", metavar="N", help="(--batch or a SLURM card) run staged tree N instead of staging"
     )
@@ -332,17 +336,20 @@ def _has_cpus(extra: list[str]) -> bool:
 NO_CPUS = "[pls] run {where}: --cpus runs on an ssh box's cores; {why}"
 
 
-def _batch(on: str, wt: str, tree: str, run: list[str]) -> None:
+def _batch(on: str, wt: str, tree: str, run: list[str], command: bool = False) -> None:
     """A batch job on a SLURM profile: stage the code (the workspace, or the worktree set ``wt``), then submit."""
-    from hcrl_cli.infra import _connected, profiles
-
-    if on not in profiles():
-        sys.exit(f"[pls] run --batch: --on names a SLURM cluster profile ({', '.join(profiles()) or 'none'}), not {on}")
+    if on not in infra.profiles():
+        sys.exit(
+            f"[pls] run --batch: --on names a SLURM cluster profile ({', '.join(infra.profiles()) or 'none'}), not {on}"
+        )
     script, *args = run
-    rel = _repo_script(script, "--batch")
-    # the container starts in hcrl_isaaclab; the profile's own train.py stays as is, any other script replaces it
-    job_script = [] if rel == f"{CORE}/scripts/train.py" else ["--script", f"/workspace/ext/{rel}"]
-    _connected(on, "run --batch")
+    if command:
+        job_script = ["--cmd", script]
+    else:
+        rel = _repo_script(script, "--batch")
+        # the container starts in hcrl_isaaclab; the profile's own train.py stays as is, any other script replaces it
+        job_script = [] if rel == f"{CORE}/scripts/train.py" else ["--script", f"/workspace/ext/{rel}"]
+    infra._connected(on, "run --batch")
     if tree and wt:
         sys.exit("[pls] run --batch: --tree runs a staged tree as is; --wt stages a worktree set, so pass one")
     if wt:  # the worktree set's repos over the newest `default`, as tree <wt>
@@ -352,7 +359,7 @@ def _batch(on: str, wt: str, tree: str, run: list[str]) -> None:
         paths, overridden = resolve(wt)
         if not overridden:
             sys.exit(f"[pls] run --batch: no repo has a worktree set {wt}")
-        note_unused(RESOURCES_DIR, wt, paths)
+        note_unused(RESOURCES_DIR, wt, paths, builds=infra.cpu_only(on))
         proc.run(
             ["bash", DEV_BACKEND, "stage", wt, *(f"{repo}={paths[repo]}" for repo in overridden)], env={"CLUSTER": on}
         )
@@ -371,10 +378,12 @@ def main(argv: list[str]) -> None:
         why = "Ray schedules a job's CPUs itself" if ns.on == "ray" else "a SLURM job's CPUs come from its allocation"
         sys.exit(NO_CPUS.format(where="--batch" if ns.batch else "--on ray", why=why))
     if ns.batch:
-        if extra or ns.cmd:
-            sys.exit(f"[pls] run --batch: {' '.join([*extra, *(['--cmd'] if ns.cmd else [])])} only apply on a card")
-        _batch(ns.on, ns.wt, ns.tree, run)
+        if extra:
+            sys.exit(f"[pls] run --batch: {' '.join(extra)} only apply on a card")
+        _batch(ns.on, ns.wt, ns.tree, run, ns.cmd)
         return
+    if ns.on and infra.cpu_only(ns.on):
+        sys.exit(f"[pls] run: {ns.on} is a CPU-only SLURM profile, which runs batch jobs: add --batch")
     if ns.tree and (not ns.on or ns.on == "ray" or ns.wt):
         sys.exit("[pls] run: --tree runs a staged tree as is, with --batch or on a SLURM card; not with --wt")
     if ns.distributed and (ns.on != "ray" or run[0] != "train"):

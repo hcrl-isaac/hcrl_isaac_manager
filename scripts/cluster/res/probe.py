@@ -10,7 +10,7 @@ import subprocess
 import urllib.request
 from dataclasses import asdict, dataclass, field
 
-from inventory import CLUSTER_CONFIG_DIR, Pool, ssh_scratch, ssh_target
+from inventory import CLUSTER_CONFIG_DIR, Pool, profile_value, ssh_scratch, ssh_target
 from sshslot import SSH
 
 # Idle cards read 0-545 MiB and the smallest card seen in use reads ~2.4 GB, so 1 GiB sits in that gap: at or
@@ -551,6 +551,9 @@ def probe_slurm_login(login: str, pools: list[Pool]) -> list[Report]:
     owner, failed = login.split("@")[0], []
     spelling = profile_accounts(pools)
     by_partition = profile_partitions(pools)
+    # partitions only CPU-only profiles submit to: their nodes have no nvidia-smi to probe
+    cpu_only = {p.name for p in pools if profile_value(p.name, "CLUSTER_CPU_ONLY") == "true"}
+    cpu_parts = {part for part, names in by_partition.items() if set(names) <= cpu_only}
     reports: dict[str, Report] = {}
 
     def report_for(part: str) -> Report:  # one report per partition, named after the profiles submitting there
@@ -573,6 +576,9 @@ def probe_slurm_login(login: str, pools: list[Pool]) -> list[Report]:
             continue
         if state != "RUNNING":
             failed.append(Report(f"{report.pool} job {jobid}", "slurm", error=f"job is {state}: its cards are unknown"))
+            continue
+        if part in cpu_parts:
+            report.notes.append(f"job {jobid} ({part}, {name}) RUNNING on {node}, CPU only, {left} left")
             continue
         node = node.split(",")[0]
         # -p/-A because TACC refuses overlap steps without them on multi-project accounts, and -A as the profile

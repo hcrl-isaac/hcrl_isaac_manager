@@ -4,6 +4,7 @@ upload-artifacts. Every cluster command names its cluster with `--on <name>` (a 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,12 @@ def _profile_dir() -> Path:
 def profiles() -> list[str]:
     """SLURM cluster profiles: scripts/cluster/config/<name>/.env.cluster (gitignored, made by `pls setup --add`)."""
     return sorted(p.parent.name for p in _profile_dir().glob("*/.env.cluster"))
+
+
+def cpu_only(profile: str) -> bool:
+    """Whether a profile submits to a queue without GPUs (``CLUSTER_CPU_ONLY=true``): it runs batch jobs only."""
+    env = _profile_dir() / profile / ".env.cluster"
+    return env.is_file() and any(re.fullmatch(r"CLUSTER_CPU_ONLY=[\"']?true[\"']?", x.strip()) for x in env.open())
 
 
 def _usage(verb: str, usage: str, text: str) -> None:
@@ -159,6 +166,9 @@ def res(args: list[str]) -> None:
     sub = args[0] if args else ""
     if sub == "hold":
         cluster, rest = _on("res hold", args[1:], ray=False)
+        if cpu_only(cluster):
+            sys.exit(f"[pls] res hold: {cluster} is a CPU-only profile, with no cards to hold: queue each run with"
+                     f" `pls run --on {cluster} --batch -- ...`")  # fmt: skip
         _connected(cluster, "res hold")
         handoff(["bash", DEV_BACKEND, "start", *rest], env=_env(cluster))
     if sub == "drop":

@@ -36,8 +36,12 @@ ask scratch "Scratch Directory (\$SCRATCH from cluster machine; .sif and Isaac S
 ask email "Email (for job notifications)" "$(sbatch_get --mail-user)"
 ask queue "Queue Name" "$(sbatch_get -p)"
 ask account "Allocation/Account (#SBATCH -A, leave blank if not needed)" "$(sbatch_get -A)"
-ask num_procs "GPUs per Node" "$(sbatch_get -n)"
-ask num_cpus "CPUs per Task/GPU" "$(sbatch_get --cpus-per-task)"
+gpus_default="$(sbatch_get -n)"
+[ "$(env_get CLUSTER_CPU_ONLY)" = true ] && gpus_default=0
+ask num_procs "GPUs per Node (0 for a CPU-only queue)" "$gpus_default"
+cpu_only=false
+[ "$num_procs" = 0 ] && { cpu_only=true; num_procs=1; }  # one task holding the node's CPUs
+ask num_cpus "CPUs per Task/GPU (CPU-only: the node's cores)" "$(sbatch_get --cpus-per-task)"
 cur_time="$(sbatch_get --time)"
 ask walltime "Walltime (HH:MM:SS)" "${cur_time:-24:00:00}"
 for required in cluster_login workspace scratch; do
@@ -62,8 +66,8 @@ fi
 mkdir -p "$outdir"
 echo "[INFO] Writing cluster env file..."
 WORKSPACE="$workspace" SCRATCH="$scratch" CLUSTER_LOGIN="$cluster_login" NUM_CPUS="$num_cpus" \
-    CLUSTER_MODULE_LOAD="$module_load" \
-    envsubst '$WORKSPACE $SCRATCH $CLUSTER_LOGIN $NUM_CPUS $CLUSTER_MODULE_LOAD' \
+    CLUSTER_MODULE_LOAD="$module_load" CPU_ONLY="$cpu_only" \
+    envsubst '$WORKSPACE $SCRATCH $CLUSTER_LOGIN $NUM_CPUS $CLUSTER_MODULE_LOAD $CPU_ONLY' \
     < cluster/tools/.env.cluster.template > "$env_file"
 echo "[INFO] Writing SLURM job config file..."
 EMAIL="$email" QUEUE="$queue" NUM_PROCS="$num_procs" NUM_CPUS="$num_cpus" WALLTIME="$walltime" \

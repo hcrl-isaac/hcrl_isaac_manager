@@ -61,6 +61,7 @@ host builds its venv (usage in each script's header; `<dir>` on local disk, e.g.
 **slurm.** Run `pls setup --add <cluster-name>`. It asks for the login host, account, partition, GPU type and
 scratch dirs and writes `scripts/cluster/config/<name>/` (gitignored). Then `pls connect --on <name>` (2FA once),
 and `pls setup --on <name>` to build and push the cluster's `.sif` image. Details: `scripts/cluster/README.md`.
+A CPU queue (e.g. Stampede3's `skx`) is another profile, with 0 GPUs per node and the first profile's directories.
 
 **ray.** The dashboard address goes in the pool named `ray`, where `pls res`, `pls run --on ray` and
 `pls jobs --on ray` all read it:

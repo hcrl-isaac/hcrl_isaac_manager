@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 # Keys/flags that come from the prompts (whose defaults were the old values): the new file wins for these.
-PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH"}
+PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH", "CLUSTER_CPU_ONLY"}
 PROMPTED_FLAGS = {"-p", "-A", "-n", "-c", "-t", "--mail-user"}
 # Keys derived from a prompt answer: they take the new value when that answer changed.
 DERIVED_KEYS = {"CLUSTER_ISAAC_SIM_CACHE_DIR": "CLUSTER_SIF_PATH", "OMP_NUM_THREADS": "-c"}

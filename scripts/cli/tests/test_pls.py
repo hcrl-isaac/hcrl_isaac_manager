@@ -361,7 +361,7 @@ class BatchTest(unittest.TestCase):
         )
         self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "feat", "--task", "T"])
         used = {"robot_rl": "/w/robot_rl", "fbexplore_tasks": "/m/fbexplore_tasks"}
-        self.note_unused.assert_called_once_with("/m", "feat", used)
+        self.note_unused.assert_called_once_with("/m", "feat", used, builds=False)
 
     def test_batch_runs_any_workspace_script_in_place_of_train(self) -> None:
         h = self._pls("--on", "delta", "--batch", "--", "census", "--n", "2")
@@ -378,9 +378,22 @@ class BatchTest(unittest.TestCase):
         self._refused("--on", "ray", "--batch", "--", "train")
         self._refused("--on", "nope", "--batch", "--", "train")
         self._refused("--on", "delta", "--batch", "--", "./scratch.py")
-        self._refused("--on", "delta", "--batch", "--cmd", "--", "nvidia-smi")
         self._refused("--on", "delta", "--batch", "--holder", "me", "--", "train")
         self._refused("--on", "delta", "--batch", "--tree", "t", "--wt", "feat", "--", "train")
+
+    def test_batch_runs_a_command(self) -> None:
+        h = self._pls("--on", "delta", "--batch", "--tree", "t", "--cmd", "--", "bash", "-c", "a 'b c'")
+        self.assertEqual(h.cmd, [launch.SLURM_BACKEND, "job", "--tree", "t", "--cmd", "bash", "-c", "a 'b c'"])
+
+    def test_a_cpu_only_profile_runs_batch_jobs_only(self) -> None:
+        Path(self.tmp.name, "scripts/cluster/config/skx").mkdir()
+        Path(self.tmp.name, "scripts/cluster/config/skx/.env.cluster").write_text("CLUSTER_CPU_ONLY=true\n")
+        self._pls("--on", "skx", "--batch", "--wt", "feat", "--cmd", "--", "python", "-m", "pkg")
+        self.assertEqual(self.note_unused.call_args.kwargs, {"builds": True})
+        self._refused("--on", "skx", "--holder", "me", "--", "census")
+        with self.assertRaises(SystemExit) as ctx:
+            infra.res(["hold", "--on", "skx"])
+        self.assertIn("--batch", str(ctx.exception.code))
 
     def test_a_card_run_takes_a_staged_tree_but_not_with_a_worktree_set(self) -> None:
         h = self._pls("--on", "delta", "--tree", "t", "--holder", "me", "--", "census")

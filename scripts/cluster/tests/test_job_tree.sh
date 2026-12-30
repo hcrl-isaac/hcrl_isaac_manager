@@ -72,6 +72,12 @@ check "a job without --script keeps the profile's train.py" \
 job --tree pin --script /workspace/ext/robot_rl/tools/eval.py --task T > "$T/out4" 2>&1
 check "--script swaps in another script, keeping the launcher before it" \
     "[ $? -eq 0 ] && [ \"\$(exe)\" = '-m torch.distributed.run --nproc_per_node=2 /workspace/ext/robot_rl/tools/eval.py' ]"
+rm -f "$T/submitted"
+job --tree pin --cmd bash -c 'echo "$HOME"  two' > "$T/out6" 2>&1
+check "--cmd keeps the command's quoting in the job's env file" \
+    "[ \"\$(source \"\$(ls -td '$T'/remote/jobs/zz-*/ | head -1)scripts/cluster/.env.cluster\"; eval \"set -- \$CLUSTER_JOB_COMMAND\"; echo \"\$3\")\" = 'echo \"\$HOME\"  two' ]"
+check "and submits without script arguments" "grep -Eqx 'args [^ ]+ hcrl-isaac *' '$T/submitted'"
+check "the extension builder goes along" "[ -f \"\$(ls -td '$T'/remote/jobs/zz-*/ | head -1)scripts/cluster/tools/build_ext.sh\" ]"
 sed -i 's|^CLUSTER_PYTHON_EXECUTABLE=.*|CLUSTER_PYTHON_EXECUTABLE="scripts/other.py"|' "$T/scripts/cluster/config/zz/.env.cluster"
 rm -f "$T/submitted"
 job --tree pin --script /workspace/ext/x.py > "$T/out5" 2>&1

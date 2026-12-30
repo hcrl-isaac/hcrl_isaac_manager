@@ -76,7 +76,8 @@ Project skills live in `.claude/skills/`. Use them rather than re-deriving the s
 - **SLURM clusters:** `pls connect --on <c>` opens the shared SSH connection (2FA once). Either queue a job
   (`pls run --on <c> --batch -- ...`) or hold a node (`pls res hold --on <c>`, release with `pls res drop`) and run
   on its cards (`pls run --on <c> -- ...`, `--gpus N` for one run across N cards). `pls jobs --on <c>` lists,
-  follows and stops jobs; `pls shell --on <c>` opens a shell on the held node.
+  follows and stops jobs; `pls shell --on <c>` opens a shell on the held node. A CPU queue is a profile of its own
+  (0 GPUs per node), for batch jobs only: `pls run --on <c> --batch --cmd -- <command>`.
 - **A cluster's data can be stale.** Runs there load the cluster's one shared copy of the data repos. The first
   command over each new connection (whoever opened it) prints the files that differ from this workspace's, or
   `data --check` does: before launching, check `pls jobs --on <c>` for runs that read them, then
