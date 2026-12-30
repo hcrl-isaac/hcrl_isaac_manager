@@ -58,10 +58,16 @@ class MergeSubmitTest(unittest.TestCase):
         self.lines = self.text.splitlines()
 
     def test_a_cpu_only_profile_drops_the_old_gpu_request(self) -> None:
-        text, lost = merge_submit(OLD_JOB, NEW_JOB, cpu_only=True)
-        self.assertNotIn("--gpus-per-node", text)
-        self.assertIn("#SBATCH --gpus-per-node=4", lost)
-        self.assertIn("#SBATCH --exclusive", text)
+        gpu = ["-N 1 --gres=gpu:4", "--gpus-per-node=4", "--mem-per-gpu=40G", "--cpus-per-gpu=8", "-G 4"]
+        gpu = [f"#SBATCH {flags}" for flags in gpu]
+        old = OLD_JOB.replace("#SBATCH -N 1\n#SBATCH --gpus-per-node=4\n", "\n".join(gpu) + "\n")
+        old = old.replace("#SBATCH --mem=0\n", "")
+        text, lost = merge_submit(old, NEW_JOB, cpu_only=True)
+        lines = text.splitlines()
+        self.assertFalse(set(gpu) & set(lines))
+        self.assertLessEqual(set(gpu), set(lost))
+        for line in ("#SBATCH -N 1", "#SBATCH --mem-per-cpu=0", "#SBATCH --exclusive"):
+            self.assertIn(line, lines)
 
     def test_prompted_flags_take_the_new_value(self) -> None:
         self.assertIn("#SBATCH -p new-queue", self.lines)

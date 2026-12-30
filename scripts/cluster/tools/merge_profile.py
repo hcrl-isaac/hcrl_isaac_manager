@@ -12,7 +12,6 @@ PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH", "C
 PROMPTED_FLAGS = {"-p", "-A", "-n", "-c", "-t", "--mail-user"}
 # Keys derived from a prompt answer: they take the new value when that answer changed.
 DERIVED_KEYS = {"CLUSTER_ISAAC_SIM_CACHE_DIR": "CLUSTER_SIF_PATH", "OMP_NUM_THREADS": "-c"}
-GPU_FLAGS = {"--gres", "--gpus", "-G", "--gpus-per-node", "--gpus-per-task", "--gpus-per-socket"}
 KEY_RE = re.compile(r"^([A-Z_][A-Z0-9_]*)=")
 # Aliases and mutually exclusive flags share one key, so an old `--mem=0` replaces the template's `--mem-per-cpu`.
 FLAG_GROUPS = {
@@ -45,6 +44,14 @@ def sbatch_flags(line: str) -> list[str]:
         return []
     flags = [t.split("=", 1)[0] for t in parts[1:] if t.startswith("-")]
     return [FLAG_GROUPS.get(f, f) for f in flags]
+
+
+def requests_gpu(line: str) -> bool:
+    """Whether a `#SBATCH` line asks for GPUs, or sizes something per GPU."""
+    parts = line.split()
+    return parts[:1] == ["#SBATCH"] and any(
+        p.startswith(("--gres", "-G")) or "gpu" in p.split("=")[0] for p in parts[1:] if p.startswith("-")
+    )
 
 
 def flag_value(text: str, flag: str) -> str:
@@ -118,7 +125,8 @@ def merge_submit(old: str, new: str, cpu_only: bool = False) -> tuple[str, list[
         The merged text and the old lines (commands, #SBATCH or module lines) that are not in it.
     """
     old_lines = old.splitlines()
-    old_flags = {f: line for line in old_lines for f in sbatch_flags(line)}
+    kept = [line for line in old_lines if not (cpu_only and requests_gpu(line))]
+    old_flags = {f: line for line in kept for f in sbatch_flags(line)}
     old_mods = {m: line for line in old_lines if (m := module_name(line))}
     out, new_flags, new_mods = [], set(), set()
     for line in new.splitlines():
@@ -131,9 +139,7 @@ def merge_submit(old: str, new: str, cpu_only: bool = False) -> tuple[str, list[
             new_mods.add(mod)
             line = old_mods.get(mod, line)
         out.append(line)
-    extra_flags = [ln for ln in old_lines if sbatch_flags(ln) and not set(sbatch_flags(ln)) & new_flags]
-    if cpu_only:
-        extra_flags = [ln for ln in extra_flags if not set(sbatch_flags(ln)) & GPU_FLAGS]
+    extra_flags = [ln for ln in kept if sbatch_flags(ln) and not set(sbatch_flags(ln)) & new_flags]
     extra_mods = [line for m, line in old_mods.items() if m not in new_mods]
     if extra_flags:
         last = max(i for i, line in enumerate(out) if sbatch_flags(line))
