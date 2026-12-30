@@ -22,7 +22,7 @@ CONTAINER_EXT = "/workspace/ext"
 CONTAINER_ISAACLAB = "/workspace/IsaacLab"
 
 sys.path.insert(0, os.path.join(MANAGER_DIR, "scripts"))
-from worktree_env import set_worktree, workspace_repos
+from worktree_env import note_unused, set_worktree, workspace_repos
 
 
 def _is_package(path: str) -> bool:
@@ -46,7 +46,7 @@ def _source_mode() -> bool:
 
 def main() -> None:
     resources = os.path.join(WORKSPACE_DIR, "resources")
-    # the same repo list `pls run --wt` selects, so a Ray job ships the same worktree set
+    # the workspace repos a job can ship; only the Python packages among them are mounted
     candidates = [os.path.join(resources, repo) for repo in workspace_repos(resources)]
     # WT=<name>: ship the named worktree instead of the main checkout for any repo that has one
     wt = os.environ.get("WT", "")
@@ -66,6 +66,7 @@ def main() -> None:
             continue
         seen.add(name)
         lines.append(f'  "{path}": "{CONTAINER_EXT}/{name}",')
+    note_unused(resources, wt, dict.fromkeys(seen, ""))
     # source mode: IsaacLab's source packages (over the baked pip isaaclab) and its apps/, in the checkout's layout
     if _source_mode():
         checkout = os.path.join(resources, "IsaacLab")

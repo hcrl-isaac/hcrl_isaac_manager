@@ -103,6 +103,13 @@ for d in "$SYNC_DIR"/resources/*/; do
     [ "$name" = "IsaacLab" ] && continue   # handled by the source overlay below, not /workspace/ext
     EXT_BINDS="$EXT_BINDS -B ${d%/}:/workspace/ext/${name}:rw"
 done
+# packages below their repo's root, which the image's entrypoint does not look for (worktree_env.py SRC_LAYOUT); it puts
+# the repo roots ahead of this
+NESTED=""
+for p in hcrl_retargeting/holosoma_retargeting holosoma/src/holosoma_retargeting; do
+    [ -d "$SYNC_DIR/resources/$p" ] && NESTED="${NESTED:+$NESTED:}/workspace/ext/$p"
+done
+[ -n "$NESTED" ] && export APPTAINERENV_PYTHONPATH="$NESTED"
 if [ -d "$SYNC_DIR/resources/IsaacLab/source" ]; then
     # the whole checkout: Isaac Lab finds its root only as <root>/source/isaaclab/isaaclab (paths.py)
     EXT_BINDS="$EXT_BINDS -B $SYNC_DIR/resources/IsaacLab:/workspace/IsaacLab:rw"
