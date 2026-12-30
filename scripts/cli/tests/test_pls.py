@@ -98,6 +98,7 @@ class PassThroughTest(unittest.TestCase):
         fake = types.ModuleType("worktree_env")
         fake.select = mock.Mock(return_value=("/w/mbrl:/w/core", "/w/core", ["mbrl_tasks", "hcrl_isaaclab"]))
         fake.resolve = mock.Mock(return_value=({"mbrl_tasks": "/w/mbrl", "hcrl_isaaclab": "/w/core"}, []))
+        fake.LEGACY_REPOS = {}
         with (
             mock.patch.dict(sys.modules, {"worktree_env": fake}),
             mock.patch.object(workspace.Path, "is_dir", return_value=True),
@@ -108,6 +109,19 @@ class PassThroughTest(unittest.TestCase):
         chdir.assert_called_with(Path("/w/mbrl"))
         plugins = str(Path(workspace.__file__).resolve().parent / "pytest_plugins")
         self.assertEqual((h.env["PYTHONPATH"], h.cmd[-2:]), (f"{plugins}:/w/mbrl:/w/core", ["-k", "legible"]))
+
+    def test_test_by_a_repos_old_name_runs_the_sets_worktree_not_the_retired_checkout(self) -> None:
+        fake = types.ModuleType("worktree_env")
+        fake.select = mock.Mock(return_value=("/w/fb", "/m/core", ["fbexplore_tasks"]))
+        fake.resolve = mock.Mock(return_value=({"fbexplore_tasks": "/w/fb"}, ["fbexplore_tasks"]))
+        fake.LEGACY_REPOS = {"hhlm_tasks": "fbexplore_tasks"}
+        with (
+            mock.patch.dict(sys.modules, {"worktree_env": fake}),
+            mock.patch.object(workspace.Path, "is_dir", return_value=True),
+            mock.patch("sys.stderr"),
+        ):
+            _, chdir = self._pls("test", "hhlm_tasks", "--wt", "feat")
+        chdir.assert_called_with(Path("/w/fb"))
 
     def test_test_help_prints_usage_and_an_unknown_repo_is_refused(self) -> None:
         with mock.patch("builtins.print") as out:
