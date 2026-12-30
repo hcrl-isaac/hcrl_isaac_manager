@@ -155,11 +155,11 @@ shift
 case "$command" in
     job|job_distributed|run|bench)
         prepare_submit; sync_resources
-        # every dir the job leaves to W&B artifacts must have one, or the job would only fail on the cluster
+        # every entry the job needs from W&B artifacts must have one, or the job would only fail on the cluster
         venv_py="$WORKSPACE_DIR/ilab/bin/python"
         [ -x "$venv_py" ] || venv_py="python3"
         ( mgr="$WORKSPACE_DIR"; set -a; [ -f "$mgr/scripts/.env.wandb" ] && . "$mgr/scripts/.env.wandb"
-          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" ) || exit 1
+          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" "$@" ) || exit 1
         ;;
 esac
 
