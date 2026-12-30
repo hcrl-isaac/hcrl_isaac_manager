@@ -50,11 +50,33 @@ Batch jobs launch through `pls run`:
 pls run --on <name> --batch -- train --task <task-id> [train args]       # stage the workspace as `default`, submit
 pls run --on <name> --batch --wt <set> -- train ...                      # stage that worktree set as tree <set>
 pls run --on <name> --batch --tree <tree> -- train ...                   # a staged tree as is
+pls run --on <name> --batch --cmd -- <command> [args]                    # a command, started in hcrl_isaaclab
 ```
 
 The job runs the tree as resolved at submission, even if newer trees are staged while it queues, so the `.sif` only
 needs a rebuild when dependencies change. Training logs and the job's `slurm-<id>.out` end up in
-`CLUSTER_ISAACLAB_DIR/logs`.
+`CLUSTER_ISAACLAB_DIR/logs`. A job reads and writes `CLUSTER_ISAACLAB_DIR/artifacts` as `/workspace/artifacts`: put
+input data no repo carries there, and results to keep (anything else a job writes goes with the node's scratch).
+
+## CPU-only queues
+
+A queue without GPUs is a profile of its own: answer `0` to "GPUs per Node" and the node's core count to the CPUs
+prompt. On Stampede3 those are `skx` (48 cores), `icx` (80) and `spr` (112). A profile with the login, workspace and
+scratch directories of one you already have shares its connection, staged trees and `.sif`.
+
+```bash
+pls setup --add stampede3-skx
+pls run --on stampede3-skx --batch --cmd -- python -m holosoma_retargeting ... /workspace/artifacts/<out>
+```
+
+- Batch jobs only: a run on a card and `pls res hold` are refused, and `pls res status` lists the queue's jobs.
+- The job runs in the same image with no GPU (`CUDA_VISIBLE_DEVICES=""`), no driver libraries and no Isaac Sim caches.
+- `hcrl_retargeting`'s `cafe_mpc` is built from the staged tree (a `--wt` set's worktree included) by the first job
+  on each CPU type (`tools/build_ext.sh`, ~2 min, needs the node's internet access), into
+  `CLUSTER_ISAACLAB_DIR/ext-builds`; later jobs reuse it. If the
+  build fails, the job warns and runs without it. Untested on arm64 nodes.
+- TACC gives a job whole nodes: have one job work through many clips across its cores. `OMP_NUM_THREADS` is the
+  profile's core count, so a job starting its own worker processes should lower it.
 
 ## Profile settings (`.env.cluster`)
 
@@ -70,6 +92,7 @@ needs a rebuild when dependencies change. Training logs and the job's `slurm-<id
 | `CLUSTER_LOGS_DIR` | run logs and checkpoints (default: inside `CLUSTER_ISAACLAB_DIR`); put it on project/scratch storage, not a quota'd home |
 | `CLUSTER_TREES_DIR` | staged code trees (default `CLUSTER_ISAACLAB_DIR/trees`); same advice |
 | `CLUSTER_MIN_FREE_GB` | `pls stage` and runs on a held node refuse below this much free space (default 10; quota-aware where `quota -s` prints a table) |
+| `CLUSTER_CPU_ONLY` | `true` for a queue without GPUs; see above |
 | `CLUSTER_ARCH` | `amd64` (default) or `arm64` for aarch64 nodes (TACC Horizon's Grace GB200s); see below |
 | `CLUSTER_BUILD_TIME` | wall time of the `arm64` build job (default `02:00:00`) |
 | `CLUSTER_BUILD_MIN_FREE_GB` | the `arm64` build refuses below this much free space at `CLUSTER_SIF_PATH` (default 40) |

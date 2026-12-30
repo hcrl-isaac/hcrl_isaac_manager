@@ -34,6 +34,15 @@ def profiles() -> list[str]:
     return sorted(p.parent.name for p in _profile_dir().glob("*/.env.cluster"))
 
 
+def cpu_only(profile: str) -> bool:
+    """Whether a profile submits to a queue without GPUs (``CLUSTER_CPU_ONLY=true``): it runs batch jobs only."""
+    env = _profile_dir() / profile / ".env.cluster"
+    if not env.is_file():
+        return False
+    script = 'source "$1" >/dev/null 2>&1; printf %s "${CLUSTER_CPU_ONLY:-}"'  # as the job reads it
+    return subprocess.run(["bash", "-c", script, "_", str(env)], capture_output=True, text=True).stdout == "true"
+
+
 def _usage(verb: str, usage: str, text: str) -> None:
     print(f"usage: pls {verb} {usage}\n\n{text}")
     sys.exit(0)
@@ -159,6 +168,9 @@ def res(args: list[str]) -> None:
     sub = args[0] if args else ""
     if sub == "hold":
         cluster, rest = _on("res hold", args[1:], ray=False)
+        if cpu_only(cluster):
+            sys.exit(f"[pls] res hold: {cluster} is a CPU-only profile, with no cards to hold: queue each run with"
+                     f" `pls run --on {cluster} --batch -- ...`")  # fmt: skip
         _connected(cluster, "res hold")
         handoff(["bash", DEV_BACKEND, "start", *rest], env=_env(cluster))
     if sub == "drop":

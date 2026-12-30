@@ -282,7 +282,8 @@ Claude sessions use the same commands, with a few differences:
 - `pls run [--on W] [--wt SET | --tree T] [--batch] [--cmd] -- <script|command> [args]`: here, on a leased card, as a
   cluster batch job, or on Ray; `pls run --help` has the full grammar
 - A batch job (`--on <cluster> --batch`) is a queued SLURM job of its own: any `<name>` or `<repo>/<path>` script,
-  in place of the profile's `train.py` (any launcher before it, such as `torchrun`, is kept)
+  in place of the profile's `train.py` (any launcher before it, such as `torchrun`, is kept), or with `--cmd` any
+  command. A CPU queue is a profile with 0 GPUs per node (`scripts/cluster/README.md`)
 
 ### `jobs`
 

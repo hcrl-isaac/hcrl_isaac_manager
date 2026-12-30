@@ -275,7 +275,7 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   set where one exists) go on `PYTHONPATH`. A set's `hcrl_retargeting`, `hcrl_vlm` or `holosoma` worktree ships too
   (their main checkouts never ship with a run: without a worktree an ssh box imports its own install, and a SLURM
   run the copy in the newest `default` tree). The retargeting package is imported from `hcrl_retargeting/holosoma_retargeting` (`holosoma/src/holosoma_retargeting`), not the repo root;
-  `cafe_mpc` is compiled, so the target's installed build is always the one imported. A worktree of the set that a
+  `cafe_mpc` is compiled, so the target's installed build is the one imported (a CPU-only batch job builds its own). A worktree of the set that a
   run does not use is named on stderr.
   A local pool imports the checkouts in place. On an ssh pool each repo
   becomes an immutable snapshot `<scratch>/res-eval/code/<repo>-<fingerprint>` (tracked and non-ignored files, written
@@ -310,7 +310,7 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   box). Your CPU runs on one box hold at most its budget: `cpu_budget = <cores>` under the ssh pool's
   `[compute.<name>]`, else half the box's `nproc`; a run that would exceed it is refused. Staging, `--wt`, `--root`,
   `--venv`, `--detach`, `--timeout`, `--stall` and the W&B refs work as on a card; `{DEVICE}` is refused, and SLURM
-  (its own CPU allocation) and Ray refuse `--cpus`.
+  (a CPU queue is a profile of its own, see `../README.md`) and Ray refuse `--cpus`.
 - Pool settings: `workspace` (the manager checkout on the target, providing the venv and the asset repos; default
   `/var/local/<user>/hcrl_isaac_manager` on ssh pools, this machine's checkout locally), `scratch` (default
   `/var/local/<user>`, `~/tmp` locally) and `pin`. Keep `scratch` on local disk, never a quota'd NFS home: snapshots,

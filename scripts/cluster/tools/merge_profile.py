@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 # Keys/flags that come from the prompts (whose defaults were the old values): the new file wins for these.
-PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH"}
+PROMPTED_KEYS = {"CLUSTER_LOGIN", "CLUSTER_ISAACLAB_DIR", "CLUSTER_SIF_PATH", "CLUSTER_CPU_ONLY"}
 PROMPTED_FLAGS = {"-p", "-A", "-n", "-c", "-t", "--mail-user"}
 # Keys derived from a prompt answer: they take the new value when that answer changed.
 DERIVED_KEYS = {"CLUSTER_ISAAC_SIM_CACHE_DIR": "CLUSTER_SIF_PATH", "OMP_NUM_THREADS": "-c"}
@@ -44,6 +44,14 @@ def sbatch_flags(line: str) -> list[str]:
         return []
     flags = [t.split("=", 1)[0] for t in parts[1:] if t.startswith("-")]
     return [FLAG_GROUPS.get(f, f) for f in flags]
+
+
+def requests_gpu(line: str) -> bool:
+    """Whether a `#SBATCH` line asks for GPUs, or sizes something per GPU."""
+    parts = line.split()
+    return parts[:1] == ["#SBATCH"] and any(
+        p.startswith(("--gres", "-G")) or "gpu" in p.split("=")[0] for p in parts[1:] if p.startswith("-")
+    )
 
 
 def flag_value(text: str, flag: str) -> str:
@@ -105,18 +113,20 @@ def merge_env(old: str, new: str, follow: set[str] = frozenset()) -> str:
     return "\n".join(out) + "\n"
 
 
-def merge_submit(old: str, new: str) -> tuple[str, list[str]]:
+def merge_submit(old: str, new: str, cpu_only: bool = False) -> tuple[str, list[str]]:
     """Keep old #SBATCH lines for non-prompted flags, carry over flags and module lines the template lacks.
 
     Args:
         old: Previous submit_job_slurm.sh text.
         new: Regenerated submit_job_slurm.sh text.
+        cpu_only: The new profile's queue has no GPUs, so old GPU requests are left out.
 
     Returns:
         The merged text and the old lines (commands, #SBATCH or module lines) that are not in it.
     """
     old_lines = old.splitlines()
-    old_flags = {f: line for line in old_lines for f in sbatch_flags(line)}
+    kept = [line for line in old_lines if not (cpu_only and requests_gpu(line))]
+    old_flags = {f: line for line in kept for f in sbatch_flags(line)}
     old_mods = {m: line for line in old_lines if (m := module_name(line))}
     out, new_flags, new_mods = [], set(), set()
     for line in new.splitlines():
@@ -129,7 +139,7 @@ def merge_submit(old: str, new: str) -> tuple[str, list[str]]:
             new_mods.add(mod)
             line = old_mods.get(mod, line)
         out.append(line)
-    extra_flags = [ln for ln in old_lines if sbatch_flags(ln) and not set(sbatch_flags(ln)) & new_flags]
+    extra_flags = [ln for ln in kept if sbatch_flags(ln) and not set(sbatch_flags(ln)) & new_flags]
     extra_mods = [line for m, line in old_mods.items() if m not in new_mods]
     if extra_flags:
         last = max(i for i, line in enumerate(out) if sbatch_flags(line))
@@ -170,7 +180,8 @@ def main() -> None:
         follow = {key for key, source in DERIVED_KEYS.items() if changed[source]}
         env_new.write_text(merge_env(old_env, new_env, follow))
     if old_job:
-        text, lost = merge_submit(old_job, job_new.read_text())
+        cpu_only = "CLUSTER_CPU_ONLY=true" in env_new.read_text().splitlines()
+        text, lost = merge_submit(old_job, job_new.read_text(), cpu_only)
         job_new.write_text(text)
         for line in lost:
             print(f"[WARN] not carried over from the old submit_job_slurm.sh: {line}")

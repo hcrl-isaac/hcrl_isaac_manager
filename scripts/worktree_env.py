@@ -54,7 +54,8 @@ SRC_LAYOUT = {"holosoma": "src/holosoma_retargeting", "hcrl_retargeting": "holos
 # robot deployment repos that hcrl_sim2real's deploy sim reads, shipped but never installed or imported: repo -> the
 # variable a run finds it by
 DEPLOY_REPOS = {"booster-deploy": "BOOSTER_DEPLOY_ROOT"}
-# packages with a compiled extension: the build installed in the venv is imported, whatever worktree a set has
+# packages with a compiled extension: a run imports the venv's build, not a worktree's (a CPU-only batch job builds its
+# own)
 BUILT_PACKAGES = {"hcrl_retargeting": "cafe_mpc"}
 # a renamed project's old task repo -> its current one: a set's worktree under the old checkout stands in for the new
 LEGACY_REPOS = {f"{old}_tasks": f"{new}_tasks" for old, new in RENAMED_PROJECTS.items()}
@@ -136,19 +137,20 @@ def set_worktree(resources: str, repo: str, name: str) -> str:
     return wt
 
 
-def note_unused(resources: str, name: str, used: dict[str, str]) -> None:
+def note_unused(resources: str, name: str, used: dict[str, str], builds: bool = False) -> None:
     """Name on stderr, once each, the set's worktrees (or compiled packages in them) that a run does not use.
 
     Args:
         resources: The workspace ``resources/`` directory.
         name: Worktree-set name, or empty for none.
         used: Repo name -> path of the repos the run takes from the set or a main checkout.
+        builds: The run builds ``BUILT_PACKAGES`` from the set itself (a CPU-only batch job).
     """
     if not name:
         return
     for wt in sorted(glob.glob(os.path.join(resources, "*", "worktrees", glob.escape(name)))):
         repo = os.path.relpath(wt, resources).split(os.sep)[0]
-        built = BUILT_PACKAGES.get(repo, "")
+        built = "" if builds else BUILT_PACKAGES.get(repo, "")
         if repo not in used and repo not in LEGACY_REPOS:
             note = f"{repo} is not in this run's worktree set: {wt} is NOT used"
         elif built and os.path.isdir(os.path.join(wt, built)):

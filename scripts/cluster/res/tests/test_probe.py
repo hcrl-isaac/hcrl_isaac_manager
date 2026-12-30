@@ -500,3 +500,20 @@ class SlurmByPartitionTest(unittest.TestCase):
             probe._run, probe._master_alive = saved
         got = {r.pool: (len(r.cards), bool(r.notes)) for r in reports}
         self.assertEqual(got, {"stampede3 (amd-rtx, stampede)": (0, True), "stampede3 (rtx-small)": (1, False)})
+
+    def test_a_job_on_a_cpu_only_partition_is_listed_without_a_gpu_probe(self) -> None:
+        cfg = Path(tempfile.mkdtemp())
+        (cfg / "skx").mkdir()
+        (cfg / "skx" / "submit_job_slurm.sh").write_text("#SBATCH -p skx\n")
+        (cfg / "skx" / ".env.cluster").write_text("CLUSTER_CPU_ONLY=true\n")
+        squeue = subprocess.CompletedProcess([], 0, "42|skx|x|RUNNING|c1|1|10:00|N/A|N/A|clips\n", "")
+        run = mock.Mock(side_effect=[squeue])  # a second call would be the srun probe
+        with (
+            mock.patch.object(probe, "CLUSTER_CONFIG_DIR", cfg),
+            mock.patch("inventory.CLUSTER_CONFIG_DIR", cfg),
+            mock.patch.object(probe, "_master_alive", lambda login: True),
+            mock.patch.object(probe, "_run", run),
+        ):
+            reports = probe.probe_slurm_login("u@login.s3.x", [Pool("skx", "slurm", {"login": "u@login.s3.x"})])
+        self.assertEqual([(r.pool, r.cards, bool(r.error)) for r in reports], [("s3 (skx)", [], False)])
+        self.assertIn("job 42 (skx, clips) RUNNING on c1, CPU only", reports[0].notes[0])

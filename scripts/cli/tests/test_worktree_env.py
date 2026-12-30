@@ -64,6 +64,12 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(len(err.splitlines()), 2, "motion_datasets is read through the resources view")
         self.assertEqual(self._select()[2], "")
 
+    def test_a_run_building_the_compiled_package_uses_the_worktrees(self) -> None:
+        wt = self._worktree("hcrl_retargeting", "cafe_mpc")
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            worktree_env.note_unused(str(self.resources), "feat", {"hcrl_retargeting": str(wt)}, builds=True)
+        self.assertEqual(err.getvalue(), "")
+
     def test_a_sets_runs_find_the_deploy_repo_through_its_variable(self) -> None:
         """An hcrl_sim2real worktree has no booster-deploy beside it."""
         self._worktree("robot_rl")
