@@ -25,6 +25,7 @@ from unittest import mock
 RES = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RES))
 import checkpoints as ck
+import detach
 import evaluate as ev
 import follow
 import leases as ls
@@ -101,6 +102,7 @@ class Isolated(unittest.TestCase):
             mock.patch.object(ev, "CKPT_CACHE", self.tmp / "cache" / "checkpoints"),
             mock.patch.object(ls, "STORE", self.tmp / "leases.json"),
             mock.patch.object(ev, "wandb_env", return_value={}),
+            mock.patch.object(detach, "_scope", return_value=[]),  # systemd can keep a test run's emptied scope
         ]
         for p in self.patches:
             p.start()
@@ -1796,6 +1798,9 @@ class EvalRunTest(Isolated):
             time.sleep(0.2)
         pid = self._pid((stage / "log").read_text())
         self.assertTrue(_alive(pid))
+        runner = Path(f"/proc/{(stage / 'pid').read_text()}/stat").read_text().rsplit(")", 1)[1].split()
+        self.assertEqual((stage / "wrapper.log").read_text(), "", "the run's output goes to its log alone")
+        self.assertNotEqual(int(runner[1]), os.getpid(), "a kill of the launch's process tree misses the run")
         self.assertFalse((stage / "env").exists(), "credentials removed once the run read them")
         [lease] = self._leases()
         self.assertEqual(lease.stage, str(stage), "the lease records the detached run's stage")
