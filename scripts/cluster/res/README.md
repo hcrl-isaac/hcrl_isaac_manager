@@ -158,8 +158,9 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   Newton runs without Kit work there. An ssh card run with neither `--root`, `--venv`, `--cmd` nor `--cpus` is refused when the box
   workspace's ilab is not an Isaac Lab 3 venv (Python 3.12), rather than failing late on an Isaac Lab 3 import.
 - `--detach` starts the run in its own session and returns, printing how to follow its log and stop it. On this machine
-  it is also no child of the launch and has its own systemd scope (where there is a user systemd), so stopping the
-  launch's process tree or the service it runs under leaves it running. The run
+  it is also no child of the launch, so stopping the launch's process tree leaves it running. With lingering on
+  (`loginctl enable-linger`), it gets its own systemd scope too, and then survives a stop of the service the launch runs
+  in; without, the launch says so. The run
   owns its stage dir, which its lease records, and the lease stays held until the card goes idle. `--timeout`
   and `--stall` do not apply to a detached run.
 - `--seeds 42,43,44` with `--detach` launches one run per seed at once, each with `--seed <s>` and the same

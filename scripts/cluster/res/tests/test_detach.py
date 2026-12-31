@@ -1,5 +1,8 @@
-"""`detach.start`: the started process survives a kill of everything its launcher left behind."""
+"""`detach.start`: the process outlives a kill of its launcher's process tree, logs to its file, and gets a scope where it
+can."""
 
+import contextlib
+import io
 import os
 import signal
 import subprocess
@@ -33,8 +36,6 @@ class DetachTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        detach._scope.cache_clear()
-        self.addCleanup(detach._scope.cache_clear)
 
     def test_the_run_survives_a_kill_of_its_launchers_process_tree(self) -> None:
         code = (
@@ -54,26 +55,70 @@ class DetachTest(unittest.TestCase):
 
     def test_output_goes_to_the_log_and_the_pid_is_the_commands(self) -> None:
         log = self.tmp / "log"
-        with log.open("w") as f:
+        ask = detach._ask  # a real scope wherever a user manager runs, lingering or not
+        with (
+            mock.patch.object(detach, "_ask", lambda *cmd: "yes" if cmd[0] == "loginctl" else ask(*cmd)),
+            log.open("w") as f,
+        ):
             pid = detach.start(["bash", "-c", 'echo "$$ $1"; echo err >&2', "_", "a b $$ ${HOME}"], f)
         for _ in range(50):
             if "err" in log.read_text():
                 break
             time.sleep(0.1)
-        self.assertEqual(log.read_text(), f"{pid} a b $$ ${{HOME}}\nerr\n")
+        self.assertTrue(log.read_text().endswith(f"{pid} a b $$ ${{HOME}}\nerr\n"), log.read_text())
 
-    def test_it_gets_its_own_scope_only_where_systemd_starts_one(self) -> None:
-        stub = self.tmp / "systemd-run"
-        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
-            for body, prefix in (
-                ("exit 1", []),
-                ("exit 0", [*detach.SCOPE, detach.VERBATIM, "--"]),
-                (f'case "$*" in *{detach.VERBATIM}*) exit 1;; esac', [*detach.SCOPE, "--"]),
-            ):
-                stub.write_text(f"#!/bin/sh\n{body}\n")
-                stub.chmod(0o755)
-                detach._scope.cache_clear()
-                self.assertEqual(detach._scope(), prefix)
+    def stub(self, name: str, body: str) -> None:
+        (self.tmp / name).write_text(f"#!/bin/bash\n{body}\n")
+        (self.tmp / name).chmod(0o755)
+
+    def started(self) -> tuple[str, str]:
+        """What a command started with the stubs on PATH logs, and what the launch prints."""
+        log, err = self.tmp / "log", io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}),
+            log.open("w") as f,
+            contextlib.redirect_stderr(err),
+        ):
+            pid = detach.start(["bash", "-c", "echo ran $$"], f)
+        for _ in range(50):
+            if f"ran {pid}" in log.read_text():
+                break
+            time.sleep(0.1)
+        self.assertIn(f"ran {pid}\n", log.read_text())
+        return log.read_text(), err.getvalue()
+
+    def test_a_scope_is_used_only_when_the_users_manager_outlives_a_logout(self) -> None:
+        run = 'while [ "$1" != -- ]; do shift; done; shift; echo SCOPED >&2; exec "$@"'
+        self.stub("systemd-run", f'[ "$1" = --help ] && exit; {run}')
+        for linger, scoped in (("yes", True), ("no", False)):
+            self.stub("loginctl", f"echo {linger}")
+            log, err = self.started()
+            self.assertEqual(("SCOPED" in log, "without a systemd scope" in err), (scoped, not scoped))
+
+    def test_a_scope_that_cannot_be_made_falls_back_and_logs_why(self) -> None:
+        self.stub("loginctl", "echo yes")
+        self.stub("systemd-run", "echo no bus >&2; exit 1")
+        log, err = self.started()
+        self.assertIn("no bus", log)
+        self.assertIn("without a systemd scope", err)
+
+    def test_expansion_is_turned_off_where_systemd_has_the_option(self) -> None:
+        with mock.patch.object(detach, "_ask", lambda *cmd: "yes" if cmd[0] == "loginctl" else detach.VERBATIM):
+            self.assertIn(detach.VERBATIM, detach._scope())
+        with mock.patch.object(detach, "_ask", lambda *cmd: "yes" if cmd[0] == "loginctl" else ""):
+            self.assertEqual(detach._scope(), [*detach.SCOPE, "--"])
+
+    def test_a_command_that_does_not_start_is_an_error(self) -> None:
+        with mock.patch.object(detach, "_LAUNCH", "exit 1"), self.assertRaises(ChildProcessError):
+            detach.start(["true"])
+
+    def test_the_runtime_dir_is_filled_in_only_when_unset(self) -> None:
+        with mock.patch.object(detach.Path, "is_dir", return_value=True):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+                self.assertEqual(detach._env()["XDG_RUNTIME_DIR"], f"/run/user/{os.getuid()}")
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": "/x"}):
+                self.assertEqual(detach._env()["XDG_RUNTIME_DIR"], "/x")
 
 
 if __name__ == "__main__":

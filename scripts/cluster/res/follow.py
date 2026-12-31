@@ -344,7 +344,7 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
             recorder_event("recorder_queued", run, holder, why=why, log=log.name)
             # detached, so it outlives this launch and the training run; its output file carries the lock over
             spawn([sys.executable, str(HERE / "follow.py"), json.dumps(job)], log)
-        except (SystemExit, OSError, subprocess.SubprocessError) as e:
+        except (SystemExit, OSError) as e:
             import move
 
             move.unpin(made)

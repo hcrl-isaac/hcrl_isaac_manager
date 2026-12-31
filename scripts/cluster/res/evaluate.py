@@ -1762,7 +1762,11 @@ class Stage:
                 )
             return
         if self.t.kind == "local":
-            pid = detach.start(["bash", f"{self.dir}/run.sh", *argv])
+            try:
+                with open(f"{self.dir}/wrapper.log", "a") as log:
+                    pid = detach.start(["bash", f"{self.dir}/run.sh", *argv], log)
+            except OSError as e:
+                sys.exit(f"[res] could not start the run here: {e}; see {self.dir}/wrapper.log")
             Path(f"{self.dir}/pid").write_text(str(pid))
             return
         args = " ".join(q(a) for a in argv)
