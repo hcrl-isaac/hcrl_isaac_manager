@@ -55,17 +55,21 @@ class DetachTest(unittest.TestCase):
     def test_output_goes_to_the_log_and_the_pid_is_the_commands(self) -> None:
         log = self.tmp / "log"
         with log.open("w") as f:
-            pid = detach.start(["bash", "-c", 'echo "$$ $1"; echo err >&2', "_", "a b"], f)
+            pid = detach.start(["bash", "-c", 'echo "$$ $1"; echo err >&2', "_", "a b $$ ${HOME}"], f)
         for _ in range(50):
             if "err" in log.read_text():
                 break
             time.sleep(0.1)
-        self.assertEqual(log.read_text(), f"{pid} a b\nerr\n")
+        self.assertEqual(log.read_text(), f"{pid} a b $$ ${{HOME}}\nerr\n")
 
     def test_it_gets_its_own_scope_only_where_systemd_starts_one(self) -> None:
         stub = self.tmp / "systemd-run"
         with mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
-            for body, prefix in (("exit 1", []), ("exit 0", detach.SCOPE)):
+            for body, prefix in (
+                ("exit 1", []),
+                ("exit 0", [*detach.SCOPE, detach.VERBATIM, "--"]),
+                (f'case "$*" in *{detach.VERBATIM}*) exit 1;; esac', [*detach.SCOPE, "--"]),
+            ):
                 stub.write_text(f"#!/bin/sh\n{body}\n")
                 stub.chmod(0o755)
                 detach._scope.cache_clear()

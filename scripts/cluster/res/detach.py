@@ -7,7 +7,8 @@ import subprocess
 from collections.abc import Sequence
 from typing import IO
 
-SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
+SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+VERBATIM = "--expand-environment=no"  # systemd 254+ rewrites `$` in the command without it; older ones refuse it
 # the shell exits at once, so the command is no descendant of the launcher: its own session alone does not hide it from
 # a kill that walks the process tree
 _LAUNCH = 'setsid "$@" >&2 & echo $!'
@@ -16,11 +17,14 @@ _LAUNCH = 'setsid "$@" >&2 & echo $!'
 @functools.cache
 def _scope() -> list[str]:
     """The prefix giving a command its own systemd scope, or [] where this user has no systemd manager to ask."""
-    try:
-        probe = subprocess.run([*SCOPE, "true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    return SCOPE if probe.returncode == 0 else []
+    for prefix in ([*SCOPE, VERBATIM, "--"], [*SCOPE, "--"]):
+        try:
+            probe = subprocess.run([*prefix, "true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if probe.returncode == 0:
+            return prefix
+    return []
 
 
 def start(cmd: Sequence[str], log: IO | int = subprocess.DEVNULL) -> int:
