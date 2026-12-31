@@ -1,19 +1,27 @@
-"""Before a Ray submit: fail if an entry the job leaves to W&B artifacts has no artifact at its path, or (from a
+"""Before a Ray submit: fail if an entry the job needs from W&B artifacts has no artifact at its path, or (from a
 worktree set) holds other data than that artifact, which the job would silently train on instead.
 
 Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every
 ``style_data`` dir from their upload (scripts/ray/tools/*.template.yaml), which keeps the py_modules zip under Ray's
 100 MiB limit; the container then fetches them as artifacts by rel_path. An entry with no artifact would only fail
-inside the job, so this checks every such entry in the sources the job mounts.
+inside the job, so this checks every such entry in the sources the job mounts. When one fails for a train or bench job,
+its cfgs are built (job_cfg.py) and only the entries they reference count.
+
+Usage:
+    python scripts/ray/preflight.py <ray_interface.sh command> <its arguments>
 """
 
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import importlib.util
 import os
+import re
+import subprocess
 import sys
+import tempfile
 from types import ModuleType
 
 MANAGER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -26,7 +34,14 @@ ARTIFACT_EXCLUDES = ("**/policies/*/*/*", "**/style_data/**")
 # other excludes every job template must carry: gitignored session docs, and git state (which collides on the worker)
 UPLOAD_EXCLUDES = ("**/.claude/**", "**/.git")
 
+# the ray_interface.sh commands whose scripts build their cfgs as job_cfg.py does; a `run` script may replay a run's
+# dumped cfgs or edit its own
+CFG_COMMANDS = ("job", "job_distributed", "bench")
+CFG_TIMEOUT_S = 300  # a cfg build takes well under a minute
+
 sys.path.insert(0, os.path.join(MANAGER_DIR, "scripts"))
+
+from job_cfg import parse_job
 
 
 def artifact_only_dirs(src: str, repo: str) -> list[str]:
@@ -124,8 +139,68 @@ def local_digests(path: str) -> list[str]:
     return sorted(out)
 
 
-def main() -> None:
-    """Exit 1 listing each artifact-only entry with no artifact; warn and pass if W&B cannot be read."""
+@functools.cache
+def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
+    """The serialized cfgs of every job in ``job_args`` (``*`` separates jobs), or None, with a warning, if unknown.
+
+    Args:
+        job_args: The arguments of the job command.
+        wt: The worktree set the job mounts, or empty.
+    """
+    from worktree_env import select
+
+    jobs: list[list[str]] = [[]]
+    for token in job_args:
+        if token == "*":
+            jobs.append([])
+        else:
+            jobs[-1].append(token)
+    jobs = [job for job in jobs if job]
+    if not jobs or not all(parse_job(job)[0].task for job in jobs):
+        print("[WARN] preflight: cannot tell which entries this job needs (a script, or no --task); checking all.",
+              file=sys.stderr)  # fmt: skip
+        return None
+    print("[INFO] preflight: building the job's cfgs to see which entries it needs...", flush=True)
+    path = os.pathsep.join(p for p in (select(wt)[0] if wt else "", os.environ.get("PYTHONPATH", "")) if p)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "job_cfg.py")
+    blobs = []
+    for job in jobs:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "cfgs")
+            try:
+                res = subprocess.run([sys.executable, script, out, *job], cwd=tmp, env={**os.environ, "PYTHONPATH": path},
+                                     capture_output=True, text=True, timeout=CFG_TIMEOUT_S)  # fmt: skip
+                error = (res.stderr.strip().splitlines() or [f"exit {res.returncode}"])[-1]
+            except subprocess.TimeoutExpired:
+                error = f"no result in {CFG_TIMEOUT_S} s"
+            if not os.path.isfile(out):
+                print(f"[WARN] preflight: could not build the job's cfgs ({error}); checking every entry.",
+                      file=sys.stderr)  # fmt: skip
+                return None
+            with open(out) as f:
+                blobs.append(f.read())
+    return "\n".join(blobs)
+
+
+def needed(rels: list[str], job_args: tuple[str, ...], wt: str) -> list[str]:
+    """The entries of ``rels`` that the job's cfgs reference; all of them when its cfgs are unknown."""
+    if not rels or (blob := job_cfgs(job_args, wt)) is None:
+        return rels
+    # matched below the repo dir: a worktree's checkout, and the paths in its cfgs, sit under another root
+    used = [r for r in rels if re.search(re.escape("/" + r.split("/", 1)[1]) + r"(?![\w.\-])", blob)]
+    if skipped := [r for r in rels if r not in used]:
+        print(f"[INFO] preflight: the job does not use {', '.join(skipped)}; not checking.")
+    return used
+
+
+def main(command: str = "", *args: str) -> None:
+    """Exit 1 listing each artifact-only entry the job needs with no artifact; warn and pass if W&B cannot be read.
+
+    Args:
+        command: The ray_interface.sh command; entries the job does not use are told apart only for ``CFG_COMMANDS``.
+        args: The command's arguments.
+    """
+    job_args = args if command in CFG_COMMANDS else ()
     wt = os.environ.get("WT", "")
     sources = mounted_sources(wt)
     from_wt = {repo for src, repo in sources if wt and src.endswith(os.path.join("worktrees", wt))}
@@ -143,10 +218,14 @@ def main() -> None:
     except Exception as exc:  # cannot verify: the job's own fetch reports a missing artifact by name
         print(f"[WARN] preflight: could not list W&B artifacts ({exc}); not checking.", file=sys.stderr)
         return
-    missing = [(rel, local) for rel, local in wanted if rel not in published]
+    absent = [rel for rel, _ in wanted if rel not in published]
+    used = needed(absent, job_args, wt)
+    missing = [(rel, local) for rel, local in wanted if rel in used]
     if not missing:
-        print(f"[INFO] preflight: all {len(wanted)} artifact-only entries are published.")
-        _check_worktree_data([(rel, local) for rel, local in wanted if rel.split("/")[0] in from_wt], wt)
+        which = f"all {len(wanted)} artifact-only entries" if not absent else "the artifact-only entries the job needs"
+        print(f"[INFO] preflight: {which} are published.")
+        in_wt = [(rel, local) for rel, local in wanted if rel.split("/")[0] in from_wt and rel in published]
+        _check_worktree_data(in_wt, wt, job_args)
         return
     print(
         "[ERROR] preflight: the job excludes these from its upload, but no W&B artifact provides them:",
@@ -157,18 +236,20 @@ def main() -> None:
     sys.exit(1)
 
 
-def _check_worktree_data(entries: list[tuple[str, str]], wt: str) -> None:
+def _check_worktree_data(entries: list[tuple[str, str]], wt: str, job_args: tuple[str, ...]) -> None:
     """Exit 1 if a worktree's artifact-only entry differs from the artifact the job fetches in its place."""
     if not entries:
         return
     pointers = [rel for rel, local in entries if has_lfs_pointer(local)]
-    if pointers:  # pointers never match an artifact's bytes; the job would get the published data, unchecked
+    # pointers never match an artifact's bytes; the job would get the published data, unchecked
+    if used := needed(pointers, job_args, wt):
         print(f"[ERROR] preflight: WT={wt} holds git-lfs pointers, not data, so it cannot be compared with W&B's:",
               file=sys.stderr)  # fmt: skip
-        for rel in pointers:
+        for rel in used:
             print(f"  {rel}", file=sys.stderr)
         print("  run `git lfs pull` in those worktrees, then submit again.", file=sys.stderr)
         sys.exit(1)
+    entries = [(rel, local) for rel, local in entries if rel not in pointers]
     try:
         published = _published_digests([rel for rel, _ in entries])
     except Exception as exc:  # cannot verify: warn, as for the presence check
@@ -182,6 +263,8 @@ def _check_worktree_data(entries: list[tuple[str, str]], wt: str) -> None:
         print(f"[WARN] preflight: WT={wt} differs from {art} at {rel}; --wt-data-ok accepts it, so the job trains on"
               " the published copy.", file=sys.stderr)  # fmt: skip
     differ = [x for x in differ if x[0] not in accepted]
+    used = needed([rel for rel, _ in differ], job_args, wt)
+    differ = [x for x in differ if x[0] in used]
     if not differ:
         return
     print(f"[ERROR] preflight: WT={wt} holds other data than the W&B artifact a Ray job fetches in its place:",
@@ -195,4 +278,4 @@ def _check_worktree_data(entries: list[tuple[str, str]], wt: str) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

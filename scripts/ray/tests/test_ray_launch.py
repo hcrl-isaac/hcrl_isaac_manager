@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import job_cfg
 import preflight
 from job_args import split_jobs
 from worktree_env import set_worktree, workspace_repos
@@ -229,11 +230,11 @@ class PreflightTest(unittest.TestCase):
     def test_finds_every_exported_policy_and_style_data(self) -> None:
         self.assertEqual(preflight.artifact_only_dirs(str(self.root), "fbexplore_tasks"), self.all)
 
-    def run_main(self, published: set[str]) -> int:
+    def run_main(self, published: set[str], *command: str) -> int:
         preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
         preflight._published_rel_paths = lambda: published
         try:
-            preflight.main()
+            preflight.main(*command)
         except SystemExit as exc:
             return exc.code
         return 0
@@ -244,6 +245,35 @@ class PreflightTest(unittest.TestCase):
     def test_fails_naming_the_missing_dir(self) -> None:
         self.assertEqual(self.run_main(set(self.all[:-1])), 1)
 
+    def test_only_entries_the_cfgs_reference_count(self) -> None:
+        missing = "fbexplore_tasks/fbexplore_tasks/policies/fbcpr/t1/bfmzero_a"
+        published = set(self.all) - {missing}
+        for used, code in (("bfmzero_a/policy.pt", 1), ("bfmzero_a", 1), ("bfmzero_ab/policy.pt", 0), ("other", 0)):
+            blob = json.dumps({"policy": f"/elsewhere/wt/fbexplore_tasks/policies/fbcpr/t1/{used}"})
+            with self.subTest(used=used), mock.patch.object(preflight, "job_cfgs", lambda args, wt, b=blob: b):
+                self.assertEqual(self.run_main(published, "job", "--task", "T1-Kick-v0"), code)
+
+    def test_every_entry_counts_when_the_cfgs_are_unknown(self) -> None:
+        published = set(self.all[:-1])
+        self.assertEqual(self.run_main(published, "job", "--num_envs", "8"), 1)  # no --task
+        failed = mock.Mock(returncode=1, stderr="KeyError: no such task")
+        with mock.patch.object(preflight.subprocess, "run", return_value=failed):
+            self.assertEqual(self.run_main(published, "job", "--task", "Unknown-v0"), 1)
+
+    def test_a_script_is_checked_against_every_entry(self) -> None:
+        published = set(self.all[:-1])
+        with mock.patch.object(preflight.subprocess, "run", side_effect=AssertionError("cfgs built")):
+            self.assertEqual(self.run_main(published, "run", "a_tasks/scripts/x.py", "--task", "T1-Kick-v0"), 1)
+
+    def test_every_job_of_a_submit_is_read(self) -> None:
+        def build(cmd: list[str], **_: object) -> mock.Mock:
+            Path(cmd[2]).write_text(" ".join(cmd[3:]))
+            return mock.Mock(returncode=0, stderr="")
+
+        with mock.patch.object(preflight.subprocess, "run", side_effect=build):
+            blob = preflight.job_cfgs(("--task", "A-v0", "*", "--task", "B-v0", "env.x=1"), "")
+        self.assertEqual(blob, "--task A-v0\n--task B-v0 env.x=1")
+
     def test_unreadable_wandb_warns_and_passes(self) -> None:
         preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
 
@@ -252,6 +282,15 @@ class PreflightTest(unittest.TestCase):
 
         preflight._published_rel_paths = boom
         preflight.main()
+
+
+class JobArgsTest(unittest.TestCase):
+    def test_overrides_are_told_from_flag_values(self) -> None:
+        tokens = ["--task=T1-Kick-v0", "--run_name", "env.x=1", "--max_iterations", "5", "--headless", "env.y=[1,2]",
+                  "physics=physx", "agent.lr=1"]  # fmt: skip
+        args, overrides = job_cfg.parse_job(tokens)
+        self.assertEqual(args.task, "T1-Kick-v0")
+        self.assertEqual(overrides, ["env.y=[1,2]", "physics=physx", "agent.lr=1"])
 
 
 class WorktreeDataTest(unittest.TestCase):
@@ -300,6 +339,10 @@ class WorktreeDataTest(unittest.TestCase):
 
     def test_matching_worktree_data_passes(self) -> None:
         self.assertEqual(self.run_main(b"140 columns")[0], 0)
+
+    def test_differing_data_the_job_does_not_use_passes(self) -> None:
+        with mock.patch.object(preflight, "job_cfgs", lambda args, wt: "{}"):
+            self.assertEqual(self.run_main(b"134 columns")[0], 0)
 
     def test_lfs_pointers_are_refused_with_the_pull(self) -> None:
         pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:ab\nsize 9\n"
