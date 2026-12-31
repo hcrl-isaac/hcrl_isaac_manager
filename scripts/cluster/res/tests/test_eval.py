@@ -1796,6 +1796,8 @@ class EvalRunTest(Isolated):
             time.sleep(0.2)
         pid = self._pid((stage / "log").read_text())
         self.assertTrue(_alive(pid))
+        runner = Path(f"/proc/{(stage / 'pid').read_text()}/stat").read_text().rsplit(")", 1)[1].split()
+        self.assertNotEqual(int(runner[1]), os.getpid(), "a kill of the launch's process tree misses the run")
         self.assertFalse((stage / "env").exists(), "credentials removed once the run read them")
         [lease] = self._leases()
         self.assertEqual(lease.stage, str(stage), "the lease records the detached run's stage")

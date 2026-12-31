@@ -33,6 +33,7 @@ from pathlib import Path
 from types import ModuleType
 
 import checkpoints as ck
+import detach
 import follow
 import leases as ls
 import physics_guard
@@ -1761,14 +1762,8 @@ class Stage:
                 )
             return
         if self.t.kind == "local":
-            proc = subprocess.Popen(
-                ["bash", f"{self.dir}/run.sh", *argv],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            Path(f"{self.dir}/pid").write_text(str(proc.pid))
+            pid = detach.start(["bash", f"{self.dir}/run.sh", *argv])
+            Path(f"{self.dir}/pid").write_text(str(pid))
             return
         args = " ".join(q(a) for a in argv)
         cmd = f"cd {q(self.dir)} && {{ setsid nohup bash run.sh {args} < /dev/null > /dev/null 2>&1 & echo $! > pid; }}"

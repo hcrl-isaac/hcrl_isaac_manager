@@ -6,6 +6,7 @@ import functools
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,8 +17,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import detach
 import follow
 from inventory import Pool
+from test_eval import _alive
 
 URL = "wandb: View run at https://forge.coreweave.com/wandb/hcrl/kick/runs/ab12cd34"
 
@@ -284,8 +288,8 @@ class QueueTest(unittest.TestCase):
         return mock.patch.object(follow, "arm_recorder", arm)
 
     def arm_for(self, err: str) -> bool:
-        def spawn(cmd: list[str], **k: object) -> None:
-            self.spawned.append((cmd, k))
+        def spawn(cmd: list[str], log: object) -> None:
+            self.spawned.append((cmd, log))
 
         with self.launches(err):
             armed = follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn)
@@ -307,8 +311,8 @@ class QueueTest(unittest.TestCase):
 
     def test_a_queued_recorder_starts_from_the_code_the_run_ran_after_its_launchs_set_is_gone(self) -> None:
         self.assertFalse(self.arm_for(self.FULL))
-        [(cmd, how)] = self.spawned
-        self.assertTrue(how["start_new_session"], "it outlives the launch and the training run")
+        [(cmd, log)] = self.spawned
+        self.assertTrue(log.name.endswith(".log"), "its output file, which carries the run's turn")
         self.assertTrue(cmd[1].endswith("follow.py"))
         self.assertIn("RECORDER QUEUED", self.err.getvalue())
         self.assertTrue(follow.wants_recorder(self.stage), "still waiting")
@@ -443,17 +447,17 @@ class QueueTest(unittest.TestCase):
         with self.launches():
             self.assertEqual(follow.rearm([("L1", self.stage)], arm), 0, "a run with a recorder is left alone")
 
-    def spawn(self, cmd: list[str], **k: object) -> None:
-        self.spawned.append((cmd, k))
+    def spawn(self, cmd: list[str], log: object) -> None:
+        self.spawned.append((cmd, log))
 
     def arm_with(self, wt: str, stage: SimpleNamespace, run: str) -> None:
         follow.arm_for(stage, run, "S", wt, self.POOLS, spawn=self.no_spawn)
 
     def test_a_run_has_one_queue_whose_lock_passes_to_its_process(self) -> None:
-        procs = []
+        pids = []
 
-        def spawn(cmd: list[str], **k: object) -> None:
-            procs.append(subprocess.Popen(["sleep", "60"], **k))
+        def spawn(cmd: list[str], log: object) -> None:
+            pids.append(detach.start(["sleep", "60"], log))
 
         with self.launches(self.FULL):
             follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn)
@@ -463,11 +467,12 @@ class QueueTest(unittest.TestCase):
             self.assertIn("already queued", self.err.getvalue())
             self.assertTrue(self.pinned.exists())
         finally:
-            procs[0].kill()
-            procs[0].wait()
+            os.kill(pids[0], signal.SIGKILL)
+            while _alive(pids[0]):
+                time.sleep(0.05)
         with self.launches(self.STARTED):  # a killed queue frees the run's turn
             self.assertTrue(follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn))
-        self.assertEqual(len(procs), 1)
+        self.assertEqual(len(pids), 1)
 
 
 class WatchTest(unittest.TestCase):

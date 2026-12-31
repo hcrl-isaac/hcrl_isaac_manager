@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, TYPE_CHECKING
 
+import detach
 from sshslot import SSH
 
 if TYPE_CHECKING:
@@ -310,7 +311,7 @@ def _set_gone(wt: str) -> bool:
     return not any(Path(evaluate.local_workspace(), "resources").glob(f"*/worktrees/{wt}"))
 
 
-def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Callable = subprocess.Popen) -> bool:
+def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Callable = detach.start) -> bool:
     """Arm ``stage``'s run a recorder, or queue one for the next recorder card that frees; True when one started."""
     with recorder_turn(run) as log:
         if log is None:
@@ -341,10 +342,9 @@ def arm_for(stage: Stage, run: str, holder: str, wt: str, pools: list, spawn: Ca
             job = {"kind": stage.t.kind, "ssh": stage.t.ssh, "ssh_opts": list(stage.t.ssh_opts), "dir": stage.dir}
             job |= {"run": run, "holder": holder, "wt": pinned, "made": made}
             recorder_event("recorder_queued", run, holder, why=why, log=log.name)
-            # its own session, so it outlives this launch and the training run; its output file carries the lock over
-            spawn([sys.executable, str(HERE / "follow.py"), json.dumps(job)], stdin=subprocess.DEVNULL, stdout=log,
-                  stderr=log, start_new_session=True)  # fmt: skip
-        except (SystemExit, OSError) as e:
+            # detached, so it outlives this launch and the training run; its output file carries the lock over
+            spawn([sys.executable, str(HERE / "follow.py"), json.dumps(job)], log)
+        except (SystemExit, OSError, subprocess.SubprocessError) as e:
             import move
 
             move.unpin(made)
