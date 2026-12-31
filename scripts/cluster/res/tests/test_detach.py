@@ -1,5 +1,4 @@
-"""`detach.start`: the process outlives a kill of its launcher's process tree, logs to its file, and gets a scope where it
-can."""
+"""detach.start: the process outlives a kill of its launcher's process tree."""
 
 import contextlib
 import io

@@ -46,7 +46,8 @@ def start(cmd: Sequence[str], log: IO | int = subprocess.DEVNULL) -> int:
         log: Where its stdout and stderr go, and why a scope could not be made.
 
     Returns:
-        Its pid, which is also its process group. Raises ``ChildProcessError`` when it did not start.
+        Its pid, which is also its process group. Raises ``ChildProcessError`` when the shell that
+        runs it did not start.
     """
     scope = _scope()
     for prefix in [scope, []] if scope else [[]]:

@@ -1762,9 +1762,10 @@ class Stage:
                 )
             return
         if self.t.kind == "local":
+            quiet = 'exec bash "$@" > /dev/null 2>&1'  # run.sh writes its own log; wrapper.log is for a failed start
             try:
                 with open(f"{self.dir}/wrapper.log", "a") as log:
-                    pid = detach.start(["bash", f"{self.dir}/run.sh", *argv], log)
+                    pid = detach.start(["bash", "-c", quiet, "run", f"{self.dir}/run.sh", *argv], log)
             except OSError as e:
                 sys.exit(f"[res] could not start the run here: {e}; see {self.dir}/wrapper.log")
             Path(f"{self.dir}/pid").write_text(str(pid))
