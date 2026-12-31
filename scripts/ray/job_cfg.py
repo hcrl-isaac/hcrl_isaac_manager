@@ -28,6 +28,7 @@ def parse_job(tokens: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--task")
     parser.add_argument("--source")
     parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+    parser.add_argument("--resources")  # artifact keys the job fetches whatever its cfgs reference
     for free_text in ("--run_name", "--run_group"):  # their values can look like overrides
         parser.add_argument(free_text)
     args, rest = parser.parse_known_args(tokens)

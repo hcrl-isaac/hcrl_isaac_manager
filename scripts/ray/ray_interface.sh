@@ -144,7 +144,7 @@ shift
 case "$command" in
     job|job_distributed|run|bench)
         prepare_submit
-        # uploads the artifacts the job needs that changed here; then every entry it needs from W&B must have one,
+        # uploads the changed artifacts the job uses; then every entry it needs from W&B must have one,
         # or the job would only fail on the cluster
         venv_py="$WORKSPACE_DIR/ilab/bin/python"
         [ -x "$venv_py" ] || venv_py="python3"

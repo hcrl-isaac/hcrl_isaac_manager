@@ -289,7 +289,10 @@ class SyncTest(unittest.TestCase):
         )
         api = types.SimpleNamespace(artifact=self._remote)
         self.blob = '{"path": "/r/a_tasks/worktrees/wt/a_tasks/policies/x/t1/used/policy.pt"}'
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / ".env.wandb").touch()
         for patch in (
+            mock.patch.object(preflight, "WORKSPACE_DIR", str(self.root)),
             mock.patch.object(preflight, "_artifacts_module", lambda: module),
             mock.patch.dict(sys.modules, {"wandb": types.SimpleNamespace(Api=lambda: api)}),
             mock.patch.object(preflight, "job_cfgs", lambda args, wt: self.blob if args else None),
@@ -331,6 +334,18 @@ class SyncTest(unittest.TestCase):
         for spec in self.specs:
             Path(spec.dest, "policy.pt").write_bytes(b"WEIGHTS")  # same size
         self.assertEqual(self.sync("job", "--task", "A-v0"), [self.specs[0].key])
+
+    def test_a_changed_artifact_named_by_resources_uploads(self) -> None:
+        Path(self.specs[1].dest, "policy.pt").write_bytes(b"other")
+        for flag in (["--resources", "x,motion_datasets"], ["--resources=motion_datasets"]):
+            with self.subTest(flag=flag):
+                self.published.clear()
+                self.assertEqual(self.sync("job", "--task", "B-v0", "*", "--task", "A-v0", *flag), ["motion_datasets"])
+
+    def test_nothing_uploads_without_the_wandb_env_file(self) -> None:
+        Path(self.specs[0].dest, "policy.pt").write_bytes(b"other")
+        (self.root / "scripts" / ".env.wandb").unlink()
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
 
     def test_a_script_uploads_every_changed_artifact(self) -> None:
         Path(self.specs[1].dest, "new.pt").write_bytes(b"x")

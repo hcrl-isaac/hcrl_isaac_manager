@@ -1,13 +1,11 @@
-"""Before a Ray submit: upload the changed artifacts the job needs, then check that W&B holds what it needs.
+"""Before a Ray submit: upload the changed artifacts the job uses, then check that W&B holds what it needs.
 
-The check fails if an entry the job needs from W&B artifacts has no artifact at its path, or (from a worktree set)
-holds other data than that artifact, which the job would silently train on instead.
+The check fails if an entry the job needs has no artifact at its path, or (from a worktree set) holds other data than
+that artifact, which the job would silently train on instead.
 
-Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every
-``style_data`` dir from their upload (scripts/ray/tools/*.template.yaml), which keeps the py_modules zip under Ray's
-100 MiB limit; the container then fetches them as artifacts by rel_path. An entry with no artifact would only fail
-inside the job, so this checks every such entry in the sources the job mounts. When one fails for a train or bench job,
-its cfgs are built (job_cfg.py) and only the entries they reference count.
+Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every ``style_data``
+dir from their upload (scripts/ray/tools/*.template.yaml) and fetch them as artifacts by rel_path. A train or bench
+job needs what its cfgs (job_cfg.py) reference; any other job, or one whose cfgs cannot be built, needs all.
 
 Usage:
     python scripts/ray/preflight.py <ray_interface.sh command> <its arguments>
@@ -144,6 +142,17 @@ def _digest(path: str) -> str:
     return base64.b64encode(h.digest()).decode()
 
 
+def _jobs(job_args: tuple[str, ...]) -> list[list[str]]:
+    """The arguments of each job in ``job_args``, which ``*`` separates."""
+    jobs: list[list[str]] = [[]]
+    for token in job_args:
+        if token == "*":
+            jobs.append([])
+        else:
+            jobs[-1].append(token)
+    return [job for job in jobs if job]
+
+
 @functools.cache
 def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
     """The serialized cfgs of every job in ``job_args`` (``*`` separates jobs), or None, with a warning, if unknown.
@@ -154,13 +163,7 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
     """
     from worktree_env import select
 
-    jobs: list[list[str]] = [[]]
-    for token in job_args:
-        if token == "*":
-            jobs.append([])
-        else:
-            jobs[-1].append(token)
-    jobs = [job for job in jobs if job]
+    jobs = _jobs(job_args)
     if not jobs or not all(parse_job(job)[0].task for job in jobs):
         print("[WARN] preflight: cannot tell which entries this job needs (a script, or no --task); assuming all.",
               file=sys.stderr)  # fmt: skip
@@ -227,6 +230,9 @@ def sync_artifacts(command: str = "", *args: str) -> None:
         command: The ray_interface.sh command; for one outside ``CFG_COMMANDS`` every changed artifact counts as needed.
         args: The command's arguments.
     """
+    if not os.path.isfile(os.path.join(WORKSPACE_DIR, "scripts", ".env.wandb")):
+        print("[INFO] sync: no scripts/.env.wandb names the W&B account to upload to; uploading none.")
+        return
     try:
         module = _artifacts_module()
         present = [s for s in module.discover() if module._present(s.dest)]
@@ -245,8 +251,10 @@ def sync_artifacts(command: str = "", *args: str) -> None:
             print(f"[WARN] sync: not uploading {spec.key} ({exc})", file=sys.stderr)
     if changed:
         blob = job_cfgs(args if command in CFG_COMMANDS else (), os.environ.get("WT", ""))
+        named = {key for job in _jobs(args) for key in (parse_job(job)[0].resources or "").split(",")}
         for spec in changed:
-            if blob is not None and not any(references(blob, r) for r in (spec.rel_path, *spec.extra_rel_paths)):
+            used = spec.key in named or any(references(blob or "", r) for r in (spec.rel_path, *spec.extra_rel_paths))
+            if blob is not None and not used:
                 print(f"[INFO] sync: {spec.key} changed here, but the job does not use it; not uploading.")
                 continue
             print(f"[INFO] sync: uploading {spec.key} from {spec.dest}", flush=True)

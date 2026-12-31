@@ -58,16 +58,19 @@ This should display a blank table, like so:
 
 ### Upload large assets (first time)
 
-Robot assets, motion datasets, and exported policies are excluded from the per-job upload (they would
-blow Ray's size limit) and fetched at runtime as W&B artifacts instead. `pls upload-artifacts` uploads
-them. Every Ray run uploads the already published ones that it uses and whose local files changed (a change to docs
-alone does not count); one that changed but that the run does not use is named and left alone. Then, before submitting, a pre-flight (`scripts/ray/preflight.py`) fails naming any excluded entry (every exported policy,
-`**/policies/<task>/<robot>/<name>` whether a dir or a file, and `**/style_data`) that the job needs and that has no
-artifact at its path, with the command to publish it. A `train` or `bench` job needs what
-its `--task` cfgs reference, with its overrides. A `<repo>/<path>.py` script can load other cfgs than its task's, so it
-is checked against every entry in the mounted sources, as is a job without `--task` or whose cfgs cannot be built.
-A new export therefore needs publishing before the first Ray job that uses it; Ray's 100 MiB `py_modules` limit is why
-exports cannot ship with the code:
+Robot assets, motion datasets, and exported policies are excluded from the per-job upload (they would blow Ray's
+size limit) and fetched at runtime as W&B artifacts instead. `pls upload-artifacts` uploads them. Every Ray run
+uploads the already published ones whose local files changed (docs alone do not count), if its cfgs reference them
+or `--resources` names them; any other changed one is named and left alone. A script, or a job whose cfgs cannot be
+built, uploads every changed one.
+
+Then, before submitting, a pre-flight (`scripts/ray/preflight.py`) fails naming any excluded entry (every exported
+policy, `**/policies/<task>/<robot>/<name>` whether a dir or a file, and `**/style_data`) that the job needs and
+that has no artifact at its path, with the command to publish it. A `train` or `bench` job needs what its `--task`
+cfgs reference, with its overrides. A `<repo>/<path>.py` script can load other cfgs than its task's, so it is
+checked against every entry in the mounted sources, as is a job without `--task` or whose cfgs cannot be built. A
+new export therefore needs publishing before the first Ray job that uses it; Ray's 100 MiB `py_modules` limit is
+why exports cannot ship with the code:
 
 ```bash
 pls upload-artifacts --list                         # what is published, and where it resolves
