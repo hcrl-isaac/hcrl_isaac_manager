@@ -251,7 +251,9 @@ def sync_artifacts(command: str = "", *args: str) -> None:
             print(f"[WARN] sync: not uploading {spec.key} ({exc})", file=sys.stderr)
     if changed:
         blob = job_cfgs(args if command in CFG_COMMANDS else (), os.environ.get("WT", ""))
-        named = {key for job in _jobs(args) for key in (parse_job(job)[0].resources or "").split(",")}
+        named = set()
+        if blob is not None:  # else perhaps a script, whose flags of these names may mean something else
+            named = {key for job in _jobs(args) for key in (parse_job(job)[0].resources or "").split(",")}
         for spec in changed:
             used = spec.key in named or any(references(blob or "", r) for r in (spec.rel_path, *spec.extra_rel_paths))
             if blob is not None and not used:

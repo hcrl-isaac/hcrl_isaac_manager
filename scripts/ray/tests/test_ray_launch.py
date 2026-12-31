@@ -349,7 +349,7 @@ class SyncTest(unittest.TestCase):
 
     def test_a_script_uploads_every_changed_artifact(self) -> None:
         Path(self.specs[1].dest, "new.pt").write_bytes(b"x")
-        self.assertEqual(self.sync("run", "a_tasks/scripts/x.py", "--task", "A-v0"), ["motion_datasets"])
+        self.assertEqual(self.sync("run", "a_tasks/scripts/x.py", "--resources"), ["motion_datasets"])  # its own flag
 
     def test_failures_do_not_stop_the_submit(self) -> None:
         self.manifests.clear()  # neither artifact's published version can be read
