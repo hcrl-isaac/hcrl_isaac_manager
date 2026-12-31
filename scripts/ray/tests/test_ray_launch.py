@@ -7,6 +7,7 @@ import os
 import shlex
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -282,6 +283,94 @@ class PreflightTest(unittest.TestCase):
 
         preflight._published_rel_paths = boom
         preflight.main()
+
+
+class SyncTest(unittest.TestCase):
+    """What a submit uploads: only published artifacts that the job uses and whose data changed here."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.published: list[str] = []
+        self.manifests: dict[str, dict] = {}
+        self.specs = [self._artifact("a_tasks/a_tasks/policies/x/t1/used"), self._artifact("motion_datasets")]
+        module = types.SimpleNamespace(
+            discover=lambda: self.specs,
+            _present=os.path.exists,
+            _project=lambda: "me/hcrl_resources",
+            _upload_files=lambda src: [(str(f), str(f.relative_to(src))) for f in Path(src).rglob("*") if f.is_file()],
+            publish=lambda dest, *, name, tier, extra_paths: self.published.append(name),
+        )
+        api = types.SimpleNamespace(artifact=self._remote)
+        self.blob = '{"path": "/r/a_tasks/worktrees/wt/a_tasks/policies/x/t1/used/policy.pt"}'
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / ".env.wandb").touch()
+        for patch in (
+            mock.patch.object(preflight, "WORKSPACE_DIR", str(self.root)),
+            mock.patch.object(preflight, "_artifacts_module", lambda: module),
+            mock.patch.dict(sys.modules, {"wandb": types.SimpleNamespace(Api=lambda: api)}),
+            mock.patch.object(preflight, "job_cfgs", lambda args, wt: self.blob if args else None),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _artifact(self, rel: str) -> types.SimpleNamespace:
+        dest = self.root / rel
+        dest.mkdir(parents=True)
+        (dest / "policy.pt").write_bytes(b"weights")
+        (dest / "README.md").write_text("docs")
+        self.manifests[rel] = {
+            f.name: types.SimpleNamespace(size=f.stat().st_size, digest=preflight._digest(str(f)))
+            for f in dest.iterdir()
+        }
+        return types.SimpleNamespace(key=rel, rel_path=rel, dest=str(dest), version="v3", tier="cache",
+                                     extra_rel_paths=(), extra_dests=())  # fmt: skip
+
+    def _remote(self, ref: str) -> types.SimpleNamespace:
+        key = ref.removeprefix("me/hcrl_resources/").removesuffix(":v3")
+        return types.SimpleNamespace(manifest=types.SimpleNamespace(entries=self.manifests[key]))
+
+    def sync(self, *command: str) -> list[str]:
+        preflight.sync_artifacts(*command)
+        return self.published
+
+    def test_unchanged_artifacts_upload_nothing_and_build_no_cfgs(self) -> None:
+        with mock.patch.object(preflight, "job_cfgs", side_effect=AssertionError("cfgs built")):
+            self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_a_docs_only_change_uploads_nothing(self) -> None:
+        for spec in self.specs:
+            Path(spec.dest, "README.md").write_text("other docs")
+            Path(spec.dest, "NOTES.md").write_text("new docs")
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_only_the_changed_artifact_the_job_uses_uploads(self) -> None:
+        for spec in self.specs:
+            Path(spec.dest, "policy.pt").write_bytes(b"WEIGHTS")  # same size
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [self.specs[0].key])
+
+    def test_a_changed_artifact_named_by_resources_uploads(self) -> None:
+        Path(self.specs[1].dest, "policy.pt").write_bytes(b"other")
+        for flag in (["--resources", "x,motion_datasets"], ["--resources=motion_datasets"]):
+            with self.subTest(flag=flag):
+                self.published.clear()
+                self.assertEqual(self.sync("job", "--task", "B-v0", "*", "--task", "A-v0", *flag), ["motion_datasets"])
+
+    def test_nothing_uploads_without_the_wandb_env_file(self) -> None:
+        Path(self.specs[0].dest, "policy.pt").write_bytes(b"other")
+        (self.root / "scripts" / ".env.wandb").unlink()
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_a_script_uploads_every_changed_artifact(self) -> None:
+        Path(self.specs[1].dest, "new.pt").write_bytes(b"x")
+        self.assertEqual(self.sync("run", "a_tasks/scripts/x.py", "--resources"), ["motion_datasets"])  # its own flag
+
+    def test_failures_do_not_stop_the_submit(self) -> None:
+        self.manifests.clear()  # neither artifact's published version can be read
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+        with mock.patch.object(preflight, "_artifacts_module", side_effect=OSError("offline")):
+            self.assertEqual(self.sync("job", "--task", "A-v0"), [])
 
 
 class JobArgsTest(unittest.TestCase):

@@ -1,11 +1,11 @@
-"""Before a Ray submit: fail if an entry the job needs from W&B artifacts has no artifact at its path, or (from a
-worktree set) holds other data than that artifact, which the job would silently train on instead.
+"""Before a Ray submit: upload the changed artifacts the job uses, then check that W&B holds what it needs.
 
-Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every
-``style_data`` dir from their upload (scripts/ray/tools/*.template.yaml), which keeps the py_modules zip under Ray's
-100 MiB limit; the container then fetches them as artifacts by rel_path. An entry with no artifact would only fail
-inside the job, so this checks every such entry in the sources the job mounts. When one fails for a train or bench job,
-its cfgs are built (job_cfg.py) and only the entries they reference count.
+The check fails if an entry the job needs has no artifact at its path, or (from a worktree set) holds other data than
+that artifact, which the job would silently train on instead.
+
+Ray jobs exclude every exported policy (``policies/<task>/<robot>/<name>``, a dir or a file) and every ``style_data``
+dir from their upload (scripts/ray/tools/*.template.yaml) and fetch them as artifacts by rel_path. A train or bench
+job needs what its cfgs (job_cfg.py) reference; any other job, or one whose cfgs cannot be built, needs all.
 
 Usage:
     python scripts/ray/preflight.py <ray_interface.sh command> <its arguments>
@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from types import ModuleType
+from typing import Any
 
 MANAGER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # per-user state (resources/, workspace.yaml): the main checkout's when run from a manager worktree
@@ -129,14 +130,27 @@ def local_digests(path: str) -> list[str]:
     """W&B-style digests (base64 md5) of every file at ``path`` (a file, or a dir walked recursively), docs left out."""
     files = [path] if os.path.isfile(path) else [os.path.join(r, f) for r, _, fs in os.walk(path) for f in fs]
     files = [f for f in files if not f.lower().endswith(DOC_SUFFIXES)]
-    out = []
-    for f in files:
-        h = hashlib.md5()
-        with open(f, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                h.update(block)
-        out.append(base64.b64encode(h.digest()).decode())
-    return sorted(out)
+    return sorted(_digest(f) for f in files)
+
+
+def _digest(path: str) -> str:
+    """The digest W&B gives the file at ``path`` (base64 md5)."""
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return base64.b64encode(h.digest()).decode()
+
+
+def _jobs(job_args: tuple[str, ...]) -> list[list[str]]:
+    """The arguments of each job in ``job_args``, which ``*`` separates."""
+    jobs: list[list[str]] = [[]]
+    for token in job_args:
+        if token == "*":
+            jobs.append([])
+        else:
+            jobs[-1].append(token)
+    return [job for job in jobs if job]
 
 
 @functools.cache
@@ -149,15 +163,9 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
     """
     from worktree_env import select
 
-    jobs: list[list[str]] = [[]]
-    for token in job_args:
-        if token == "*":
-            jobs.append([])
-        else:
-            jobs[-1].append(token)
-    jobs = [job for job in jobs if job]
+    jobs = _jobs(job_args)
     if not jobs or not all(parse_job(job)[0].task for job in jobs):
-        print("[WARN] preflight: cannot tell which entries this job needs (a script, or no --task); checking all.",
+        print("[WARN] preflight: cannot tell which entries this job needs (a script, or no --task); assuming all.",
               file=sys.stderr)  # fmt: skip
         return None
     print("[INFO] preflight: building the job's cfgs to see which entries it needs...", flush=True)
@@ -174,7 +182,7 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
             except subprocess.TimeoutExpired:
                 error = f"no result in {CFG_TIMEOUT_S} s"
             if not os.path.isfile(out):
-                print(f"[WARN] preflight: could not build the job's cfgs ({error}); checking every entry.",
+                print(f"[WARN] preflight: could not build the job's cfgs ({error}); assuming it needs every entry.",
                       file=sys.stderr)  # fmt: skip
                 return None
             with open(out) as f:
@@ -182,15 +190,82 @@ def job_cfgs(job_args: tuple[str, ...], wt: str) -> str | None:
     return "\n".join(blobs)
 
 
+def references(blob: str, rel: str) -> bool:
+    """Whether the serialized cfgs name the path ``rel`` or one under it.
+
+    Matched below the repo dir: a worktree's checkout, and the paths in its cfgs, sit under another root.
+    """
+    return bool(re.search(re.escape("/" + rel.split("/", 1)[-1]) + r"(?![\w.\-])", blob))
+
+
 def needed(rels: list[str], job_args: tuple[str, ...], wt: str) -> list[str]:
     """The entries of ``rels`` that the job's cfgs reference; all of them when its cfgs are unknown."""
     if not rels or (blob := job_cfgs(job_args, wt)) is None:
         return rels
-    # matched below the repo dir: a worktree's checkout, and the paths in its cfgs, sit under another root
-    used = [r for r in rels if re.search(re.escape("/" + r.split("/", 1)[1]) + r"(?![\w.\-])", blob)]
+    used = [r for r in rels if references(blob, r)]
     if skipped := [r for r in rels if r not in used]:
         print(f"[INFO] preflight: the job does not use {', '.join(skipped)}; not checking.")
     return used
+
+
+def _changed(spec: Any) -> bool:
+    """Whether the local files of a managed artifact, docs left out, differ from its published version's."""
+    import wandb
+
+    module = _artifacts_module()
+    entries = wandb.Api().artifact(f"{module._project()}/{spec.key}:{spec.version}").manifest.entries
+    published = {name: e for name, e in entries.items() if not name.lower().endswith(DOC_SUFFIXES)}
+    local = {name: f for f, name in module._upload_files(spec.dest) if not name.lower().endswith(DOC_SUFFIXES)}
+    return local.keys() != published.keys() or any(
+        os.path.getsize(f) != published[name].size or _digest(f) != published[name].digest for name, f in local.items()
+    )
+
+
+def sync_artifacts(command: str = "", *args: str) -> None:
+    """Upload each managed artifact that the job needs and whose local files, docs left out, changed.
+
+    A failure only warns: the job then runs on the published version.
+
+    Args:
+        command: The ray_interface.sh command; for one outside ``CFG_COMMANDS`` every changed artifact counts as needed.
+        args: The command's arguments.
+    """
+    if not os.path.isfile(os.path.join(WORKSPACE_DIR, "scripts", ".env.wandb")):
+        print("[INFO] sync: no scripts/.env.wandb names the W&B account to upload to; uploading none.")
+        return
+    try:
+        module = _artifacts_module()
+        present = [s for s in module.discover() if module._present(s.dest)]
+    except Exception as exc:
+        print(f"[WARN] sync: could not list W&B artifacts ({exc}); uploading none.",
+              file=sys.stderr)  # fmt: skip
+        return
+    changed, unchanged = [], 0
+    for spec in present:
+        try:
+            if _changed(spec):
+                changed.append(spec)
+            else:
+                unchanged += 1
+        except Exception as exc:  # e.g. git-lfs pointers in place of the data
+            print(f"[WARN] sync: not uploading {spec.key} ({exc})", file=sys.stderr)
+    if changed:
+        blob = job_cfgs(args if command in CFG_COMMANDS else (), os.environ.get("WT", ""))
+        named = set()
+        if blob is not None:  # else perhaps a script, whose flags of these names may mean something else
+            named = {key for job in _jobs(args) for key in (parse_job(job)[0].resources or "").split(",")}
+        for spec in changed:
+            used = spec.key in named or any(references(blob or "", r) for r in (spec.rel_path, *spec.extra_rel_paths))
+            if blob is not None and not used:
+                print(f"[INFO] sync: {spec.key} changed here, but the job does not use it; not uploading.")
+                continue
+            print(f"[INFO] sync: uploading {spec.key} from {spec.dest}", flush=True)
+            try:
+                module.publish(spec.dest, name=spec.key, tier=spec.tier, extra_paths=spec.extra_dests)
+            except Exception as exc:
+                print(f"[WARN] sync: could not upload {spec.key} ({exc}); the job uses {spec.version}.",
+                      file=sys.stderr)  # fmt: skip
+    print(f"[INFO] sync: {unchanged} of {len(present)} managed artifacts here are unchanged.")
 
 
 def main(command: str = "", *args: str) -> None:
@@ -278,4 +353,5 @@ def _check_worktree_data(entries: list[tuple[str, str]], wt: str, job_args: tupl
 
 
 if __name__ == "__main__":
+    sync_artifacts(*sys.argv[1:])
     main(*sys.argv[1:])
