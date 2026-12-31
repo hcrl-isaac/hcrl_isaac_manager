@@ -20,9 +20,11 @@ from test_eval import _alive
 def _tree(root: int) -> list[int]:
     """``root`` and all its descendants by parent pid, as a tree kill finds them."""
     rows = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, check=True).stdout.splitlines()
-    pairs, found = [tuple(map(int, r.split())) for r in rows], [root]
-    for pid in found:
-        found += [child for child, parent in pairs if parent == pid]
+    pairs = [tuple(map(int, r.split())) for r in rows]
+    found = level = [root]
+    while level:
+        level = [child for child, parent in pairs if parent in level]
+        found = found + level
     return found
 
 
