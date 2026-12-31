@@ -457,7 +457,8 @@ class QueueTest(unittest.TestCase):
         pids = []
 
         def spawn(cmd: list[str], log: object) -> None:
-            pids.append(detach.start(["sleep", "60"], log))
+            with mock.patch.object(detach, "_scope", return_value=[]):
+                pids.append(detach.start(["sleep", "60"], log))
 
         with self.launches(self.FULL):
             follow.arm_for(self.stage, "e/p/r", "S", "resume-1", self.POOLS, spawn=spawn)

@@ -25,6 +25,7 @@ from unittest import mock
 RES = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RES))
 import checkpoints as ck
+import detach
 import evaluate as ev
 import follow
 import leases as ls
@@ -101,6 +102,7 @@ class Isolated(unittest.TestCase):
             mock.patch.object(ev, "CKPT_CACHE", self.tmp / "cache" / "checkpoints"),
             mock.patch.object(ls, "STORE", self.tmp / "leases.json"),
             mock.patch.object(ev, "wandb_env", return_value={}),
+            mock.patch.object(detach, "_scope", return_value=[]),  # systemd can keep a test run's emptied scope
         ]
         for p in self.patches:
             p.start()
