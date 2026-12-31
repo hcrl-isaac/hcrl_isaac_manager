@@ -91,8 +91,8 @@ def parser() -> argparse.ArgumentParser:
         "--wt",
         default="",
         metavar="NAME",
-        help="run this machine's worktree set resources/<repo>/worktrees/<NAME>; a holosoma worktree in the set"
-        " ships too, imported from its src/holosoma_retargeting",
+        help="run this machine's worktree set resources/<repo>/worktrees/<NAME>; an hcrl_retargeting, hcrl_vlm,"
+        " hcrl_sim2real or holosoma worktree in the set is used too",
     )
     p.add_argument("--cmd", action="store_true", help="the words after -- are a command, not a script")
     p.add_argument("--batch", action="store_true", help="submit a batch job on SLURM cluster TARGET (train only)")
@@ -247,6 +247,7 @@ def _here(argv: list[str], wt: str, command: bool) -> None:
         "OMNI_KIT_ACCEPT_EULA": "YES",
         # Kit forks at startup; with scipy loaded first, OpenBLAS's atfork shutdown of its worker threads crashes it
         "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS", "1"),
+        **worktree_env.deploy_env(wt),
     }
     if command:
         env["PATH"] = f"{ROOT / VENV}/bin{os.pathsep}{os.environ.get('PATH', '')}"
@@ -346,11 +347,12 @@ def _batch(on: str, wt: str, tree: str, run: list[str]) -> None:
         sys.exit("[pls] run --batch: --tree runs a staged tree as is; --wt stages a worktree set, so pass one")
     if wt:  # the worktree set's repos over the newest `default`, as tree <wt>
         sys.path.insert(0, str(ROOT / "scripts"))
-        from worktree_env import resolve
+        from worktree_env import RESOURCES_DIR, note_unused, resolve
 
         paths, overridden = resolve(wt)
         if not overridden:
             sys.exit(f"[pls] run --batch: no repo has a worktree set {wt}")
+        note_unused(RESOURCES_DIR, wt, paths)
         proc.run(
             ["bash", DEV_BACKEND, "stage", wt, *(f"{repo}={paths[repo]}" for repo in overridden)], env={"CLUSTER": on}
         )

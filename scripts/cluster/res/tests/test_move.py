@@ -14,6 +14,8 @@ RES = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RES))
 import move
 
+move.ev._worktree_env()  # its import runs git, which a test's mocked subprocess would answer
+
 LAUNCH = [
     "--holder", "s", "--on", "c112-022:3", "--wait", "--detach", "--stall", "45m", "--wt", "agile",
     "hcrl_isaaclab:scripts/train.py", "--", "--task", "Crab-Agile-v0", "--run_name", "slot-sgs",
@@ -154,6 +156,19 @@ class PinTest(unittest.TestCase):
         ):
             self.assertEqual(move.pin_code(None, "recorder-r")[0], "recorder-r")
         self.assertEqual(added[0][-2:], ["/w/resources/ssti_tasks/worktrees/recorder-r", "abc"])
+
+    def test_a_recorded_library_repo_is_pinned_when_only_its_worktree_is_gone(self) -> None:
+        ran = {"robot_rl": {"commit": "abc", "dirty": 0}, "hcrl_retargeting": {"commit": "def", "dirty": 0}}
+        files = {"wandb_config.yaml": json.dumps({"pls_refs": {"value": {"repos": ran, "tree": "", "wt": "feat"}}})}
+        tried = []
+        with (
+            mock.patch.object(move, "read_stage", lambda st, rel: files.get(rel)),
+            mock.patch.object(move.ev, "local_workspace", lambda: "/m"),
+            mock.patch.object(move.ev, "local_code", lambda ws, wt: {"robot_rl": "/m/resources/robot_rl"}),
+            mock.patch.object(move.subprocess, "run", lambda cmd, **kw: tried.append(cmd) or mock.Mock(returncode=0)),
+        ):
+            move.pin_code(None, "move-t")
+        self.assertEqual([c[-1] for c in tried], ["abc", "def"])
 
     def test_a_wt_run_staged_into_a_tree_is_pinned_at_its_commits_not_left_on_the_default_tree(self) -> None:
         refs = {"pls_refs": {"value": {"repos": {"ssti_tasks": {"commit": "abc", "dirty": 0}},

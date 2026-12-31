@@ -33,6 +33,7 @@ from pathlib import Path
 from types import ModuleType
 
 import checkpoints as ck
+import detach
 import follow
 import leases as ls
 import physics_guard
@@ -566,7 +567,7 @@ def lfs_pointers(src: str) -> list[str]:
     return found
 
 
-TOOL_REPOS = ("hcrl_sim2real",)  # package repos outside the worktree set that runs (and --venv tools) import
+TOOL_REPOS = ("hcrl_sim2real",)  # package repos every card run ships, besides workspace_repos()
 
 
 def sibling_args(specs: list[str], workspace: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
@@ -616,12 +617,13 @@ def local_code(workspace: str, wt: str) -> dict[str, str]:
         wdir = wenv.set_worktree(resources, repo, wt)
         overridden |= bool(wdir)
         code[repo] = wdir or main
-    for repo in WT_ONLY_REPOS:  # without its worktree in the set, the target's own install is imported
+    for repo in WT_ONLY_REPOS:  # without its worktree in the set, only a TOOL_REPOS one ships
         wdir = os.path.join(resources, repo, "worktrees", wt) if wt else ""
         if wdir and os.path.isdir(wdir):
             code[repo], overridden = wdir, True
     if wt and not overridden and not local_data(workspace, wt):
         sys.exit(f"[res] --wt {wt}: no repo under {resources} has worktrees/{wt}")
+    wenv.note_unused(resources, wt, {**code, **local_data(workspace, wt)})
     return code
 
 
@@ -1682,8 +1684,10 @@ class Stage:
         links = " ".join(f"ln -s {q(s)} {q(res)}/{repo};" for repo, s in snaps.items())
         # the box workspace's repos, then any only the --root install has (e.g. its motion_datasets)
         homes = [self.t.workspace, *([root] if root else [])]
+        # a dir holding only the output dirs `snapshot` makes is no checkout, and must not hide the root's
+        stub = f"""[ -n "$s" ] && ! echo "$s" | grep -qvxE '{"|".join(SNAPSHOT_RW_DIRS)}'"""
         assets = " ".join(
-            f'for d in {q(h)}/resources/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); '
+            f'for d in {q(h)}/resources/*/; do [ -d "$d" ] || continue; s=$(ls -A "$d"); {stub} && continue; n=$(basename "$d"); '
             f'[ -e {q(res)}/"$n" ] || ln -s "${{d%/}}" {q(res)}/"$n"; done;'
             for h in homes
         )
@@ -1758,14 +1762,13 @@ class Stage:
                 )
             return
         if self.t.kind == "local":
-            proc = subprocess.Popen(
-                ["bash", f"{self.dir}/run.sh", *argv],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            Path(f"{self.dir}/pid").write_text(str(proc.pid))
+            quiet = 'exec bash "$@" > /dev/null 2>&1'  # run.sh writes its own log; wrapper.log is for a failed start
+            try:
+                with open(f"{self.dir}/wrapper.log", "a") as log:
+                    pid = detach.start(["bash", "-c", quiet, "run", f"{self.dir}/run.sh", *argv], log)
+            except OSError as e:
+                sys.exit(f"[res] could not start the run here: {e}; see {self.dir}/wrapper.log")
+            Path(f"{self.dir}/pid").write_text(str(pid))
             return
         args = " ".join(q(a) for a in argv)
         cmd = f"cd {q(self.dir)} && {{ setsid nohup bash run.sh {args} < /dev/null > /dev/null 2>&1 & echo $! > pid; }}"

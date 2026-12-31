@@ -157,7 +157,10 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   PYTHONPATH. Not with `--venv`. A root whose venv has no Isaac Sim (built kit-less) is used with a warning: only
   Newton runs without Kit work there. An ssh card run with neither `--root`, `--venv`, `--cmd` nor `--cpus` is refused when the box
   workspace's ilab is not an Isaac Lab 3 venv (Python 3.12), rather than failing late on an Isaac Lab 3 import.
-- `--detach` starts the run in its own session and returns, printing how to follow its log and stop it. The run
+- `--detach` starts the run in its own session and returns, printing how to follow its log and stop it. On this machine
+  it is also no child of the launch, so stopping the launch's process tree leaves it running. With lingering on
+  (`loginctl enable-linger`), it gets its own systemd scope too, and then survives a stop of the service the launch runs
+  in; without, the launch says so. The run
   owns its stage dir, which its lease records, and the lease stays held until the card goes idle. `--timeout`
   and `--stall` do not apply to a detached run.
 - `--seeds 42,43,44` with `--detach` launches one run per seed at once, each with `--seed <s>` and the same
@@ -272,9 +275,11 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   trained it. A script that takes the path as an argument gets it through `{NAME}` in its arguments, e.g.
   `--checkpoint CKPT=T1_Balance/8ufa90cl -- --checkpoint '{CKPT}'`; braces naming no checkpoint stay as written.
 - The script runs this machine's code: the package repos (`hcrl_isaaclab`, `robot_rl`, `*_tasks`; a `--wt` worktree
-  set where one exists) go on `PYTHONPATH`. A set's `holosoma` worktree ships too (its main checkout never does:
-  without one the target's own install is imported), imported from `src/holosoma_retargeting` rather than the repo
-  root, so `$PLS_RESOURCES/holosoma/src/holosoma_retargeting/<script>.py` or `holosoma:src/...` runs that branch.
+  set where one exists) go on `PYTHONPATH`. A set's `hcrl_retargeting`, `hcrl_vlm` or `holosoma` worktree ships too
+  (their main checkouts never ship with a run: without a worktree an ssh box imports its own install, and a SLURM
+  run the copy in the newest `default` tree). The retargeting package is imported from `hcrl_retargeting/holosoma_retargeting` (`holosoma/src/holosoma_retargeting`), not the repo root;
+  `cafe_mpc` is compiled, so the target's installed build is always the one imported. A worktree of the set that a
+  run does not use is named on stderr.
   A local pool imports the checkouts in place. On an ssh pool each repo
   becomes an immutable snapshot `<scratch>/res-eval/code/<repo>-<fingerprint>` (tracked and non-ignored files, written
   under a `.partial` name and renamed into place, hardlinked from the previous snapshot), and the run gets a fresh
