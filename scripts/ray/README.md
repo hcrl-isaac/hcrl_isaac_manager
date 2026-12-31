@@ -60,8 +60,8 @@ This should display a blank table, like so:
 
 Robot assets, motion datasets, and exported policies are excluded from the per-job upload (they would
 blow Ray's size limit) and fetched at runtime as W&B artifacts instead. `pls upload-artifacts` uploads
-them, and every Ray run refreshes the ones present locally. Before
-submitting, a pre-flight (`scripts/ray/preflight.py`) fails naming any excluded entry (every exported policy,
+them. Every Ray run uploads the already published ones that it uses and whose local files changed (a change to docs
+alone does not count); one that changed but that the run does not use is named and left alone. Then, before submitting, a pre-flight (`scripts/ray/preflight.py`) fails naming any excluded entry (every exported policy,
 `**/policies/<task>/<robot>/<name>` whether a dir or a file, and `**/style_data`) that the job needs and that has no
 artifact at its path, with the command to publish it. A `train` or `bench` job needs what
 its `--task` cfgs reference, with its overrides. A `<repo>/<path>.py` script can load other cfgs than its task's, so it
