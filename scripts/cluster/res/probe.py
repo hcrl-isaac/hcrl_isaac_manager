@@ -339,9 +339,8 @@ def probe_ssh_host(pool: Pool, host: str) -> Report:
         return Report(label, pool.kind, error=f"{exc}{f' ({tail})' if tail else ''}")
 
 
-# The core count of an ssh box, then for each stage dir given as an argument whether its run is gone: its pid's
-# process group has no live (non-zombie) process, its runner wrote a status, or its dir is gone. A stage with no pid yet is still staging
-# (alive), unless it is older than CPU_START_MIN minutes.
+# A box's core count, then each given stage dir whose run is gone: it has a status, its process group has no live
+# (non-zombie) process, its dir is gone, or it has had no pid for CPU_START_MIN minutes (until then it is staging).
 CPU_QUERY = r"""
 echo "@@NPROC $(nproc)"
 for d in "$@"; do

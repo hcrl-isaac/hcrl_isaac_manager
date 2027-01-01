@@ -652,8 +652,8 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
             if reuse:
                 cards = {ls.card_key(c): c for c, _ in seen}
                 ours = [x for x in leases if x.key in cards and x.holder == args.holder]
-                guests = {x.key: [g for g in leases if g.key == x.key and g.holder != x.holder] for x in ours if x.open}
-                busy = {x.key for x in ours if ls.card_occupied(x, cards[x.key], alive, guests.get(x.key, ()))}
+                guests = {x.key: [g for g in leases if g.key == x.key and g.holder != x.holder] for x in ours}
+                busy = {x.key for x in ours if ls.card_occupied(x, cards[x.key], alive, guests[x.key])}
                 args.unread_cards = {x.key for x in ours if x.id in unread} - busy
                 own = frozenset(x.key for x in ours) - busy - args.unread_cards
             own -= yielding
@@ -691,6 +691,7 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                             "(pls res status) before you launch on it"
                         )
                         lease.previous, lease.holder, lease.yield_to = lease.holder, args.holder, ""
+                        lease.runner_pid = 0  # the old holder's run
                         lease.note, lease.run = args.note or lease.note, run or lease.run
                         now = time.time()
                         lease.created, lease.idle_since = now, 0.0

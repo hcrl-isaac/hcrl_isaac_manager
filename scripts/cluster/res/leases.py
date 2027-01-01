@@ -180,7 +180,7 @@ def card_occupied(lease: Lease, card: Card, alive: Collection[str], guests: Coll
         lease: The holder's lease.
         card: Its card, as just probed.
         alive: Ids of leases whose detached run still runs; a recorded stage alone may be a finished run's.
-        guests: Other holders' leases on the card, which the holder opened to them: their processes do not count.
+        guests: Other holders' leases on the card (it is or was open to them): their processes do not count.
     """
     if lease.id in alive or runner_live(lease) or joiners_live(lease):
         return True

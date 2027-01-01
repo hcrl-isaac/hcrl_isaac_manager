@@ -906,6 +906,9 @@ class CommandTest(CommandBase):
             self.claim("mckennie:0", reuse=True)
         self.cards[0].procs = [guest]
         self.claim("mckennie:0", reuse=True)
+        with ls.locked_store() as leases:
+            leases[0].open = False  # closing the card ends no guest's run
+        self.claim("mckennie:0", reuse=True)
         self.assertEqual(len(self.leases()), 2)
 
     def test_sharing_ones_own_card_keeps_the_first_runs_process_on_the_lease(self) -> None:
@@ -1153,6 +1156,14 @@ class ReservationTest(CommandBase):
         self.assertAlmostEqual(lease.expires, ls.time.time() + 2 * 3600.0, delta=60)  # the claim's --for applies
         self.assertTrue(r.used)
         self.assertIn("TOOK mckennie:2 from a", err)
+
+    def test_a_taken_lease_names_the_new_holders_process_not_the_old_ones(self) -> None:
+        with mock.patch.object(ls, "pls_run_live", lambda pid: pid in (7, 8)):
+            self.claim_err("mckennie:0", holder="a", runner_pid=7)
+            self.reserve("mckennie:0", eta="now")
+            self.claim_err("mckennie:0", holder="P", runner_pid=8)
+        [lease], _ = self.state()
+        self.assertEqual((lease.holder, lease.runner_pid), ("P", 8))
 
     def test_others_take_unreserved_cards_first(self) -> None:
         self.reserve("mckennie:0")
