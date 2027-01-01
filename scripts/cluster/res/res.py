@@ -616,7 +616,7 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                 raise Unprobed(f"[res] {spec}: not in this probe, which could not fully read {bad}; nothing claimed")
     windows = lease_windows()
     refused = None
-    reuse = getattr(args, "reuse", False)
+    reuse = getattr(args, "reuse", False) and not args.any  # --any never picks a card the holder leases
     try:
         with ls.locked_store() as leases:
             known = {d for x in leases for d in (*x.stages, x.stage)}

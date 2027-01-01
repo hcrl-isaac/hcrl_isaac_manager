@@ -821,6 +821,8 @@ class CommandTest(CommandBase):
         [lease] = self.leases()
         self.claim("mckennie:0", reuse=True)
         self.assertEqual([x.id for x in self.leases()], [lease.id], "an idle lease is run on as it is")
+        with self.assertRaises(SystemExit):
+            self.claim(any=True, reuse=True, pool=["larg"], min_free_gb=0, count=len(self.cards))
 
         def refused(**marks: object) -> None:
             with ls.locked_store() as leases:
