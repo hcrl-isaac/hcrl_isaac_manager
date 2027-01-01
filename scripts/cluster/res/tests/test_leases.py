@@ -802,6 +802,16 @@ class CommandTest(CommandBase):
             self.claim(any=True, share=True, min_free_gb=10)
         self.assertEqual(self.stored(), [])
 
+    def test_a_named_card_no_run_can_start_on_is_refused_with_the_reason(self) -> None:
+        bad = card(index=2, state="held")
+        bad.unusable, bad.note = True, "disk full: 1.0 GB free"
+        self.cards = [bad]
+        for kw in ({}, {"share": True, "min_free_gb": 10}):
+            with self.subTest(kw=kw), self.assertRaises(SystemExit) as ctx:
+                self.claim("mckennie:2", **kw)
+            self.assertIn("disk full: 1.0 GB free", str(ctx.exception.code))
+        self.assertEqual(self.stored(), [])
+
     def test_share_joins_the_holders_own_lease_before_any_run_uses_it(self) -> None:
         """Parallel launches to one card: the second's --share joins the lease the first just took, not refuse."""
         self.claim("mckennie:0")

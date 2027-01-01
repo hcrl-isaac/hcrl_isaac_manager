@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import probe
-from inventory import Pool
+from inventory import Pool, free_disk_command
 from probe import Card, Desktop, ProbeError, Proc, Report, _gres_gpus, parse_gpu_query, ray_card, short_cmd
 from res import merge_duplicates
 
@@ -187,6 +187,44 @@ class DesktopTest(unittest.TestCase):
         with mock.patch.object(probe, "_run", return_value=subprocess.CompletedProcess([], 0, text, "")):
             card = probe.probe_ssh_host(pool, "box").cards[0]
         self.assertEqual(([p.pid for p in card.procs], card.note), ([400], "desktop: 1password"))
+
+
+class FullDiskTest(unittest.TestCase):
+    """The ssh probe offers no card of a host whose scratch disk is below the pool's minimum."""
+
+    def probe(self, disk: str, **settings: float) -> tuple[list[Card], str]:
+        pool = Pool("lab", "ssh", {"hosts": ["box"], "user": "me", "scratch": "/scratch/me", **settings})
+        done = subprocess.CompletedProcess([], 0, output() + disk, "")
+        with mock.patch.object(probe, "_run", return_value=done) as run:
+            report = probe.probe_ssh_host(pool, "box")
+        self.assertEqual(report.error, "")
+        return report.cards, run.call_args.args[0][-1]
+
+    def test_a_full_disk_holds_every_card_and_says_why(self) -> None:
+        cards, _ = self.probe(f"@@DISK {2 * 1024**2}\n")
+        self.assertEqual([c.state for c in cards], ["busy", "held", "held", "busy", "held"])
+        self.assertTrue(all(c.unusable for c in cards), "no run starts beside a running one either")
+        self.assertIn("2.0 GB free under /scratch/me, below min_free_disk_gb 5", cards[1].note)
+
+    def test_enough_disk_or_no_reading_changes_nothing(self) -> None:
+        for disk in (f"@@DISK {5 * 1024**2}\n", "@@DISK \n", ""):
+            with self.subTest(disk=disk):
+                cards, _ = self.probe(disk)
+                self.assertEqual([c.state for c in cards], ["busy", "free", "held", "busy", "held"])
+                self.assertFalse(any(c.unusable for c in cards))
+
+    def test_the_pool_sets_the_minimum_and_zero_turns_it_off(self) -> None:
+        cards, query = self.probe(f"@@DISK {20 * 1024**2}\n", min_free_disk_gb=25)
+        self.assertTrue(cards[1].unusable)
+        self.assertIn("@@DISK", query)
+        _, query = self.probe("", min_free_disk_gb=0)
+        self.assertNotIn("@@DISK", query)
+
+    def test_the_command_reads_the_nearest_existing_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = free_disk_command(f"{tmp}/it's/not there")
+            out = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True).stdout
+        self.assertGreater(int(out), 0)
 
 
 class ParseFailureTest(unittest.TestCase):

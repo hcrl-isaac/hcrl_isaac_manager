@@ -98,8 +98,14 @@ class AddPoolTest(unittest.TestCase):
             {k: settings[k] for k in ("min_free_disk_gb", "max_hours", "desktop")},
             {"min_free_disk_gb": 25, "max_hours": 1.5, "desktop": True},
         )
+        self.add("off", "--kind", "ssh", "--hosts", "b2", "--user", "u", "--min-free-disk-gb", "0")
+        self.add("unset", "--kind", "ssh", "--hosts", "b3", "--user", "u")
+        pools = {p.name: p for p in inv.load_pools()}
+        self.assertEqual([inv.min_free_disk_gb(pools[n]) for n in ("desk", "off", "unset")], [25, 0, 5])
+        self.assertEqual(inv.min_free_disk_gb(inv.Pool("local", "local", {})), 0)
         for argv in (
             ["x", "--kind", "ssh", "--hosts", "h", "--user", "u", "--max-hours", "0"],
+            ["x", "--kind", "ssh", "--hosts", "h", "--user", "u", "--min-free-disk-gb", "-1"],
             ["r", "--kind", "ray", "--address", "http://h", "--desktop"],
         ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), mock.patch("sys.stderr"):

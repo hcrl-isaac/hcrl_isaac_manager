@@ -504,6 +504,8 @@ def _choose(
                 )
             )
             raise Busy(f"[res] {spec} is leased; {how}; nothing claimed")
+        if card.unusable and not adopt:
+            raise Busy(f"[res] no run can start on {spec}: {card.note or card.state}; nothing claimed")
         if card.state != "free" and not (adopt and card.state in ("busy", "held")) and not shareable(card):
             if share and card.state in ("busy", "held"):
                 free_gb = (card.mem_total - card.mem_used) / 1024

@@ -37,7 +37,16 @@ import detach
 import follow
 import leases as ls
 import physics_guard
-from inventory import MANAGER_DIR, RES_DIR, Pool, profile_value, ssh_pool_of, ssh_scratch
+from inventory import (
+    MANAGER_DIR,
+    RES_DIR,
+    Pool,
+    free_disk_command,
+    min_free_disk_gb,
+    profile_value,
+    ssh_pool_of,
+    ssh_scratch,
+)
 from probe import MASTER_OPTS, SSH_OPTS, box_cpu_state, label_profiles
 from sshslot import SSH
 
@@ -330,14 +339,11 @@ def _ssh_rc(t: Target, cmd: str) -> int:
 
 
 def check_free_disk(t: Target, pool: Pool) -> None:
-    """Refuse to stage when the filesystem holding the target's scratch dir has less free than ``min_free_disk_gb``."""
-    need = pool.settings.get("min_free_disk_gb")
+    """Refuse to stage when the filesystem holding the target's scratch dir has less free than the pool's minimum."""
+    need = min_free_disk_gb(pool)
     if not need:
         return
-    q = shlex.quote
-    df = (
-        f'd={q(t.scratch)}; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" | awk \'NR == 2 {{print $4}}\''
-    )
+    df = free_disk_command(t.scratch)
     cmd = ["bash", "-c", df] if t.kind == "local" else [SSH, *t.ssh_opts, t.ssh, df]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
@@ -348,9 +354,9 @@ def check_free_disk(t: Target, pool: Pool) -> None:
             f"[res] could not read the free disk under {t.scratch} on {t.host} (pool min_free_disk_gb): nothing staged"
         )
     free = int(out) / 1024**2
-    if free < float(need):
+    if free < need:
         sys.exit(
-            f"[res] {t.host} has {free:.1f} GB free under {t.scratch}, below the pool's min_free_disk_gb {need}: nothing staged"
+            f"[res] {t.host} has {free:.1f} GB free under {t.scratch}, below the pool's min_free_disk_gb {need:.10g}: nothing staged"
         )
 
 

@@ -318,14 +318,16 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   `/var/local/<user>/hcrl_isaac_manager` on ssh pools, this machine's checkout locally), `scratch` (default
   `/var/local/<user>`, `~/tmp` locally) and `pin`. Keep `scratch` on local disk, never a quota'd NFS home: snapshots,
   checkpoints and Kit caches live there.
-- Guardrails, for a box someone else also works at (e.g. a desktop with a small disk), all optional:
-  `min_free_disk_gb = N` refuses to stage (and releases the lease) when the filesystem holding `scratch` has less
-  than N GB free; `max_hours = H` refuses a `--timeout` over H and gives a run without one `--timeout H h`, and the runner
-  itself then stops the run's process group at the limit (TERM, KILL 60 s on), so a `--detach` run or one whose
+- `min_free_disk_gb = N` (default 5 on `ssh` pools, no check on `local`; 0 turns it off): while the filesystem
+  holding `scratch` has less than N GB free, every idle card of an `ssh` host reads `held` with the free space in its note, so `status --free`, `--any` and `--share` pass over it and a named claim is refused with
+  that reason. `pls run` checks again before it stages (`--cpus` runs and `local` pools too), and releases the lease
+  when it refuses.
+- Guardrails, for a box someone else also works at (e.g. a desktop), all optional: `max_hours = H`
+  refuses a `--timeout` over H and gives a run without one `--timeout H h`, and the runner itself then stops the run's process group at the limit (TERM, KILL 60 s on), so a `--detach` run or one whose
   session died is bounded too; `desktop = true` lets the login user's own processes under `desktop_mib` (default
   2048) that are not pls runs (none with `scratch` or `res-eval` in their command line) leave the card free, listed
   in its note as `desktop: ...`, and drops the utilization test for "held" (compositing keeps it up); memory nobody
-  lists still holds the card at `desktop_mib` or above. `max_hours` and `min_free_disk_gb` apply to `local` pools too.
+  lists still holds the card at `desktop_mib` or above. `max_hours` applies to `local` pools too.
 
 ## Pools
 
