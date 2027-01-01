@@ -10,6 +10,7 @@ import contextlib
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 import time
@@ -24,6 +25,7 @@ CODE_REF = re.compile(r"res-eval/code/([\w.-]+)")
 DOWNLOAD = re.compile(r"model_\d+\.pt")
 TEXT = (".sh", ".json", ".yaml", ".yml", ".txt", ".toml", ".pth", ".py", ".cfg", "")
 TEXT_MAX = 5 << 20
+KEEP_HOSTS = ".pls-no-prune"  # in the account's home on the box, so it binds launches from every checkout
 DOOMED = ".pruning."  # a leading dot keeps a half-deleted snapshot out of a launch's `<repo>-*` search
 
 
@@ -31,6 +33,19 @@ def log(text: str) -> None:
     """Print a line; a full disk, which holds the log too, must not stop the prune that frees it."""
     with contextlib.suppress(OSError):
         print(f"{time.strftime('%FT%T%z')} {text}", flush=True)
+
+
+def host_kept() -> str:
+    """Why nothing on this host may be pruned, or "" when it may: ``~/.pls-no-prune`` lists hosts, one per line."""
+    home, host = Path.home(), socket.gethostname().split(".")[0].lower()
+    try:
+        lines = (home / KEEP_HOSTS).read_text().splitlines()
+    except FileNotFoundError:
+        return "" if home.is_dir() else f"no home dir {home} to look for {KEEP_HOSTS} in"
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"could not read {home / KEEP_HOSTS}: {exc}"
+    names = {line.split("#")[0].strip().split(".")[0].lower() for line in lines}
+    return f"{home / KEEP_HOSTS} lists {host}" if host in names else ""
 
 
 def in_use() -> tuple[set[str], set[str]]:
@@ -219,6 +234,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--force", action="store_true", help="prune even if the last one was within a day")
     ap.add_argument("--dry-run", action="store_true", help="print what would go, delete nothing")
     args = ap.parse_args(argv)
+    if kept := host_kept():
+        log(f"pruned nothing: {kept}")
+        return 0
     last = args.root / ".prune.last"
     if not (args.force or args.dry_run) and last.exists() and time.time() - last.stat().st_mtime < EVERY_S:
         return 0

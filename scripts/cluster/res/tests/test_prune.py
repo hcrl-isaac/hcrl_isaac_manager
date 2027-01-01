@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,14 @@ class Dirs(unittest.TestCase):
         self.addCleanup(subprocess.run, ["chmod", "-R", "u+w", str(self.tmp)])
         self.root = self.tmp / "res-eval"
         self.root.mkdir()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        env = mock.patch.dict(os.environ, HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def keep_host(self, *names: str) -> None:
+        (self.home / prune.KEEP_HOSTS).write_text("".join(f"{name}\n" for name in names))
 
     def write(self, rel: str, text: str = "x") -> Path:
         path = self.root / rel
@@ -151,7 +160,8 @@ class PruneTest(Dirs):
     def test_other_names_stay(self) -> None:
         for rel in (
             "cache/box-gpu0/x",
-            "artifacts/x",
+            "artifacts/motion_datasets.set/v0/clip.npz",
+            f"artifacts/motion_datasets.set/{RUN}/model_1.pt",
             "venvs/v/x",
             "evals/x.json",
             "work/notes/logs/models/model_1.pt",
@@ -159,6 +169,39 @@ class PruneTest(Dirs):
             self.write(rel)
         self.age()
         self.assertEqual(self.prune(), "")
+
+    def test_artifacts_a_removed_stage_links_to_stay(self) -> None:
+        data = self.write("artifacts/motion_datasets.set/v0/clip.npz")
+        self.run_dirs(RUN)
+        (self.root / RUN / "data").symlink_to(data.parent)
+        self.age()
+        self.prune()
+        self.assertFalse((self.root / RUN).exists())
+        self.assertTrue(data.exists())
+
+    def test_nothing_goes_on_a_listed_host(self) -> None:
+        self.snapshot("robot_rl-a")
+        self.write(f"code/{prune.DOOMED}robot_rl-b/mod.py")
+        self.run_dirs(RUN)
+        self.age()
+        before = sorted(prune.entries(self.root))
+        self.keep_host("# kept whole", "other", "Kept-Box  # until checked")
+        with mock.patch.object(socket, "gethostname", return_value="kept-box.example.edu"):
+            self.assertIn("pruned nothing", self.prune("--force"))
+        self.assertEqual(sorted(prune.entries(self.root)), before)
+        with mock.patch.object(socket, "gethostname", return_value="kept-box2"):
+            self.prune("--force")
+        self.assertFalse((self.root / RUN).exists(), "only the listed host is kept")
+
+    def test_a_host_list_it_cannot_read_keeps_everything(self) -> None:
+        self.run_dirs(RUN)
+        self.age()
+        (self.home / prune.KEEP_HOSTS).mkdir()
+        self.assertIn("could not read", self.prune("--force"))
+        self.assert_kept(RUN)
+        shutil.rmtree(self.home)
+        self.assertIn("no home dir", self.prune("--force"))
+        self.assert_kept(RUN)
 
     def test_a_dry_run_deletes_nothing(self) -> None:
         self.snapshot("robot_rl-a")
@@ -256,6 +299,19 @@ class StartTest(Dirs):
             time.sleep(0.05)
         self.assertFalse((self.root / RUN).exists(), (self.root / ".prune.log").read_text())
         self.assert_kept(OTHER)
+
+    def test_a_launch_deletes_nothing_on_a_listed_host(self) -> None:
+        self.run_dirs(RUN)
+        self.age()
+        self.keep_host(socket.gethostname())
+        self.start(force=True)
+        text, deadline = "", time.time() + 30
+        while "pruned nothing" not in text and time.time() < deadline:
+            time.sleep(0.05)
+            log = self.root / ".prune.log"
+            text = log.read_text() if log.exists() else ""
+        self.assertIn("pruned nothing", text)
+        self.assert_kept(RUN)
 
     def test_an_unreadable_lease_store_prunes_nothing(self) -> None:
         ls.STORE.write_text("{")

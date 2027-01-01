@@ -1397,8 +1397,8 @@ def prune_ssh_runs(t: Target, force: bool = False) -> None:
     cmd = f"if [ -d {q(root)} ]; then {start} >> {q(root + '/.prune.log')} 2>&1 < /dev/null & fi"
     if subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True).returncode == 0 and force:
         print(
-            f"[res] started a background prune of runs finished over {prune.KEEP_DAYS} days ago on {t.host}"
-            f" (log: {root}/.prune.log); check its free disk again in a few minutes",
+            f"[res] started a background prune of runs finished over {prune.KEEP_DAYS} days ago on {t.host}, unless its"
+            f" ~/{prune.KEEP_HOSTS} lists it (log: {root}/.prune.log); check its free disk again in a few minutes",
             file=sys.stderr,
         )
 

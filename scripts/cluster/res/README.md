@@ -310,6 +310,8 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   not be in W&B, its results and its logs. Snapshots that no other run uses go once unused for 7 days (reuse counts).
   `cache`, `artifacts`, `venvs` and any other name under `res-eval/` stay. A file or dir there that it cannot read may
   name a snapshot, so every snapshot stays until that is fixed. Log: `<scratch>/res-eval/.prune.log`.
+  To turn pruning off for a box, add its short hostname on a line of `~/.pls-no-prune` in your home there: nothing on
+  it is deleted, whichever checkout launches. Boxes that share a home share the file.
 - `--cpus N` runs on N cores of an ssh box and leases no card, for a job that needs no GPU (`--on <host>`):
   `pls run --on <host> --cpus 24 --root <root> --detach --cmd -- python -m holosoma_retargeting ...`.
   The run sees no CUDA device (`CUDA_VISIBLE_DEVICES=""`), is pinned with `taskset` to the highest-numbered cores
