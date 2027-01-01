@@ -1213,7 +1213,7 @@ class SlurmEvalTest(Isolated):
         self.fail(f"no status in {stage}: {(stage / 'log').read_text() if (stage / 'log').exists() else '-'}")
 
     def test_a_card_the_holders_own_run_is_on_is_waited_for_or_refused(self) -> None:
-        """The card still reads free while the first run boots: its live stage is what says it is taken."""
+        """A second launch on the card of a run that still boots waits with --wait and is refused without."""
         rc, out = self._eval("--detach", "--env", "MODE=hang")
         self.assertEqual(rc, 0, out)
         [lease], stage = self._leases(), self._stage()

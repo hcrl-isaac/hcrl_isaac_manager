@@ -33,21 +33,23 @@ class SlurmLiveTest(unittest.TestCase):
         leases = [_lease("a", "/s/res-eval/fresh"), _lease("b", "/s/res-eval/stale"), _lease("c", "/s/res-eval/done")]
         out = "/s/res-eval/done ended\n/s/res-eval/fresh 3\n/s/res-eval/stale 900\n"
         with mock.patch("follow._probe", lambda st, cmd: out):
-            self.assertEqual(res.slurm_live(leases, POOLS), {"a"})
+            self.assertEqual(res.slurm_live(leases, POOLS), ({"a"}, set()))
 
     def test_a_multi_profile_cluster_label_finds_its_pool(self) -> None:
         pools = [Pool("amd-rtx", "slurm", {"login": "u@s3", "scratch": "/w"})]
         x = ls.Lease("s", "ks", "c571-003:6", "stampede3 (amd-rtx, stampede)", "Latent", job="9", stage="/w/r/a",
                      stages=["/w/r/a"])  # fmt: skip
         with mock.patch("follow._probe", lambda st, cmd: "/w/r/a 4\n"):
-            self.assertEqual(res.slurm_live([x], pools), {"s"})
+            self.assertEqual(res.slurm_live([x], pools), ({"s"}, set()))
 
-    def test_an_unreachable_cluster_marks_nothing_live(self) -> None:
+    def test_an_unreachable_cluster_marks_its_leases_unread(self) -> None:
         def down(st: object, cmd: str) -> str:
             raise SystemExit("no master")
 
         with mock.patch("follow._probe", down):
-            self.assertEqual(res.slurm_live([_lease("a", "/s/res-eval/fresh")], POOLS), set())
+            self.assertEqual(res.slurm_live([_lease("a", "/s/res-eval/fresh")], POOLS), (set(), {"a"}))
+        with mock.patch("follow._probe", lambda st, cmd: ""):  # the login answered nothing
+            self.assertEqual(res.slurm_live([_lease("a", "/s/res-eval/fresh")], POOLS), (set(), {"a"}))
 
 
 if __name__ == "__main__":
