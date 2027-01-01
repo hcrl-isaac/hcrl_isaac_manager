@@ -285,6 +285,18 @@ def target_node(to: str, node: str, gpus: int, lease_id: str, holder: str, pools
     return to
 
 
+def refuse_full_disk(target: str, where: str, holder: str, pools: list[Pool]) -> None:
+    """Exit while the run still trains when lease ``target``'s disk has no room to relaunch it."""
+    pool, host, gpu, job, uuid = ev._lease_card(target, holder, pools)
+    t = ev.make_target(pool, host, gpu, job, uuid)
+    if t.kind == "slurm":  # its launches check no disk
+        return
+    try:
+        ev.check_free_disk(t, pool)
+    except SystemExit as exc:
+        sys.exit(f"{exc}; the run keeps going and {where} stays held")
+
+
 def recording_lease(stage_dir: str) -> str:
     """A lease that records ``stage_dir`` (each card of a ``--gpus`` run's does)."""
     with ls.locked_store() as leases:
@@ -441,6 +453,8 @@ def _move(
     target = "" if on else target_lease(to, lease_id, holder, pools)
     keep = to == "same" if on else target == lease_id
     where = f"node {on}" if on else f"lease {target}"
+    if target:
+        refuse_full_disk(target, where, holder, pools)
     print(f"[move] waiting up to {wait_s / 60:g} min for a checkpoint past {max(have, default=-1)} on {url}",
           file=sys.stderr)  # fmt: skip
     ckpt = wait_checkpoint(url, max(have, default=-1), time.monotonic() + wait_s)
@@ -452,6 +466,8 @@ def _move(
     # keeps every training update it had left and ends `warmup` iterations later
     warmup = resume_warmup(url)
     left = total - ckpt
+    if target:  # again: the disk may have filled during the wait
+        refuse_full_disk(target, where, holder, pools)
     print(f"[move] checkpoint model_{ckpt}.pt is on W&B; stopping the run", file=sys.stderr)
     if ev.cmd_stop(lease_id, holder, pools, keep_lease=keep) != 0:
         sys.exit(f"[move] the run did not stop cleanly; nothing relaunched ({where} stays held)")

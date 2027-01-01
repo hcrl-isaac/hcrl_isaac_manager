@@ -109,6 +109,13 @@ class Card:
     procs: list[Proc] = field(default_factory=list)
     # no run can start here (CUDA hides it or numbers it apart, or the host's disk is full): held, never shared either
     unusable: bool = False
+    hold_only: bool = False  # "held" only because it is unusable: nothing is using it
+    disk_full: str = ""  # why the disk of this pool's scratch dir has no room for a run
+
+    @property
+    def in_use(self) -> bool:
+        """Whether something is on the card, a run or memory one left behind."""
+        return self.state == "busy" or (self.state == "held" and not self.hold_only)
 
 
 @dataclass
@@ -277,24 +284,35 @@ def _hold_cards_cuda_hides(cards: list[Card], cuda: list[str], unmasked: bool) -
     why = f"CUDA lists {len(listed)} of {len(cards)} cards (hides gpu{', gpu'.join(str(c.index) for c in hidden)})"
     for card in cards:
         if card in hidden or unmasked:
-            card.unusable = True
-            if card.state == "free":
-                card.state = "held"
             extra = "" if card in hidden else ": an unmasked run here fails at CUDA init"
-            card.note = f"{why}{extra}" + (f"; {card.note}" if card.note else "")
+            _mark_unusable(card, f"{why}{extra}")
 
 
-def _hold_cards_of_a_full_disk(cards: list[Card], out: str, scratch: str, need: float) -> None:
-    """Hold every card of a host with less than ``need`` GB free under ``scratch``; no reading, no change."""
+def _mark_unusable(card: Card, why: str) -> None:
+    """Keep every new run off ``card``, for a reason that is not someone using it."""
+    card.unusable = True
+    if card.state == "free":
+        card.state, card.hold_only = "held", True
+    card.note = f"{why}; {card.note}" if card.note else why
+
+
+def _note_full_disk(cards: list[Card], out: str, scratch: str, need: float) -> None:
+    """Record on every card of a host that it has less than ``need`` GB free under ``scratch``; no reading, no change."""
     kib = next((_int(line.removeprefix("@@DISK")) for line in out.splitlines() if line.startswith("@@DISK")), None)
     if kib is None or kib / 1024**2 >= need:
         return
     why = f"disk full: {kib / 1024**2:.1f} GB free under {scratch}, below min_free_disk_gb {need:g}"
     for card in cards:
-        card.unusable = True
-        if card.state == "free":
-            card.state = "held"
-        card.note = f"{why}; {card.note}" if card.note else why
+        card.disk_full = why
+
+
+def hold_full_disks(reports: list[Report]) -> None:
+    """Hold the cards of hosts whose disk is full.
+
+    Call it on merged reports: a pool's scratch dir says nothing about the same card in another pool.
+    """
+    for card in (c for r in reports for c in r.cards if c.disk_full):
+        _mark_unusable(card, card.disk_full)
 
 
 def _drop_stray_contexts(cards: list[Card]) -> None:
@@ -348,7 +366,7 @@ def probe_ssh_host(pool: Pool, host: str) -> Report:
     try:
         unmasked = pool.settings.get("pin", "cvd") == "device"
         cards = parse_gpu_query(res.stdout, pool.name, host, desktop, unmasked)
-        _hold_cards_of_a_full_disk(cards, res.stdout, scratch, need)
+        _note_full_disk(cards, res.stdout, scratch, need)
         return Report(label, pool.kind, cards, owner=user)
     except ProbeError as exc:
         tail = res.stderr.strip().splitlines()[-1] if res.stderr.strip() else ""

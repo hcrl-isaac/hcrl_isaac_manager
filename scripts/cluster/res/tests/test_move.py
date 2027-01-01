@@ -313,6 +313,7 @@ class MoveTest(unittest.TestCase):
             mock.patch("resume.EVENTS", Path(tmp.name) / "events.jsonl"),
             mock.patch.object(move.ev, "_lease_card", lambda i, h, p: ("pool", "host", 0, "", "uuid")),
             mock.patch.object(move.ev, "make_target", lambda *a: SimpleNamespace(kind="ssh")),
+            mock.patch.object(move.ev, "check_free_disk", lambda t, pool: None),
             mock.patch.object(move.ev, "Stage", lambda t: SimpleNamespace(t=t, dir="")),
             mock.patch.object(move, "read_stage", lambda st, rel: self.files.get(rel)),
             mock.patch.object(move, "pin_code", lambda st, tag: ("move-x", [])),
@@ -444,6 +445,23 @@ class MoveTest(unittest.TestCase):
         ):
             move.cmd_move("old", "s", "same", 60, 60, [])
         self.assertEqual(removed, [("main", "wt")])
+
+    def test_a_full_disk_on_the_target_stops_nothing_even_when_it_fills_during_the_wait(self) -> None:
+        for readings in ([False], [True, False]):
+            left = list(readings)
+
+            def check(t: object, pool: object, left: list = left) -> None:
+                if not left.pop(0):
+                    raise SystemExit("[res] host has 1.0 GB free")
+
+            with (
+                self.subTest(readings=readings),
+                mock.patch.object(move.ev, "check_free_disk", check),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                move.cmd_move("old", "s", "same", 60, 60, [])
+            self.assertIn("1.0 GB free; the run keeps going", str(ctx.exception.code))
+            self.assertEqual((left, self.stops, self.launches), ([], [], []))
 
     def test_no_checkpoint_in_time_stops_nothing(self) -> None:
         with mock.patch.object(move, "wait_checkpoint", lambda url, after, dl: None), self.assertRaises(SystemExit):

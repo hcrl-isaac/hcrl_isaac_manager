@@ -21,6 +21,7 @@ from probe import (
     Card,
     Report,
     box_cpu_state,
+    hold_full_disks,
     label_profiles,
     probe_local,
     probe_ray,
@@ -98,7 +99,9 @@ def probe_all(pools: list[Pool]) -> list[Report]:
     tasks.extend((probe_slurm_login, login, "slurm", login, group) for login, group in by_login.items())
     with ThreadPoolExecutor(max_workers=16) as ex:
         results = list(ex.map(lambda t: _guarded(*t), tasks))
-    return merge_duplicates([r for group in results for r in group])
+    reports = merge_duplicates([r for group in results for r in group])
+    hold_full_disks(reports)
+    return reports
 
 
 def merge_duplicates(reports: list[Report]) -> list[Report]:
@@ -113,6 +116,8 @@ def merge_duplicates(reports: list[Report]) -> list[Report]:
                     first[card.uuid] = card
                 kept.append(card)
                 continue
+            other.unusable |= card.unusable
+            other.hold_only = other.unusable and not any(c.state != "free" and not c.hold_only for c in (card, other))
             if CAUTION[card.state] > CAUTION[other.state]:
                 other.state = card.state
             other.note = "; ".join(n for n in dict.fromkeys([other.note, card.note]) if n)
@@ -429,7 +434,7 @@ def _choose(
         free = [
             (c, r)
             for c, r in seen
-            if (ls.card_key(c) in yielding)
+            if (ls.card_key(c) in yielding and not c.unusable)
             or (ls.card_key(c) in own and c.state == "free")
             or (
                 (c.state == "free" or shareable(c))
@@ -479,6 +484,8 @@ def _choose(
     for spec in dict.fromkeys(args.cards):
         card, rep = _named(spec, seen)
         key = ls.card_key(card)
+        if card.unusable and not adopt:
+            raise Busy(f"[res] no run can start on {spec}: {card.note or card.state}; nothing claimed")
         mine_already = key in taken and taken[key].holder == args.holder
         if mine_already and share and card.state != "free" and card.mem_total - card.mem_used < need:
             free_gb = (card.mem_total - card.mem_used) / 1024
@@ -504,8 +511,6 @@ def _choose(
                 )
             )
             raise Busy(f"[res] {spec} is leased; {how}; nothing claimed")
-        if card.unusable and not adopt:
-            raise Busy(f"[res] no run can start on {spec}: {card.note or card.state}; nothing claimed")
         if card.state != "free" and not (adopt and card.state in ("busy", "held")) and not shareable(card):
             if share and card.state in ("busy", "held"):
                 free_gb = (card.mem_total - card.mem_used) / 1024

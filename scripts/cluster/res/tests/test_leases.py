@@ -18,7 +18,7 @@ sys.path.insert(0, str(RES))
 import leases as ls
 import res
 from inventory import Pool
-from probe import Card, Proc, Report
+from probe import Card, Proc, Report, hold_full_disks
 
 T0 = 1_000_000.0
 MIN = 60.0
@@ -60,6 +60,17 @@ class ReconcileTest(unittest.TestCase):
         self.leases = [lease] if not hasattr(self, "leases") else self.leases
         return ls.reconcile(self.leases, rep, now=T0 + minute * MIN, grace_min=30, idle_min=30)
 
+    def test_a_hold_that_is_not_use_does_not_keep_an_idle_lease(self) -> None:
+        for util in (0, 30):
+            with self.subTest(util=util):
+                c = card()
+                c.util, c.disk_full = util, "disk full"
+                hold_full_disks([report(c)])
+                self.leases = [lease_on(c)]
+                self.assertEqual(self.leases[0].last_active, 0)
+                self.assertEqual(self.run_at(None, [report(c)], 5), [])
+                self.assertEqual([x.key for x, _ in self.run_at(None, [report(c)], 65)], [ls.card_key(c)])
+
     def test_activity_renews_and_clears_idle(self) -> None:
         c = card(state="busy")
         self.leases = [lease_on(c, idle_since=T0)]
@@ -81,6 +92,9 @@ class ReconcileTest(unittest.TestCase):
         self.addCleanup(batch.wait)
         self.addCleanup(batch.kill)
         lease = lease_on(c, batch_pid=batch.pid)
+        deadline = time.monotonic() + 10
+        while not ls.batch_live(lease) and time.monotonic() < deadline:  # /proc shows its arguments a moment later
+            time.sleep(0.01)
         for minute in (0, 40, 600):
             self.assertEqual(ls.reconcile([lease], [report(c)], now=T0 + minute * MIN), [])
         batch.kill()
@@ -811,6 +825,19 @@ class CommandTest(CommandBase):
                 self.claim("mckennie:2", **kw)
             self.assertIn("disk full: 1.0 GB free", str(ctx.exception.code))
         self.assertEqual(self.stored(), [])
+
+    def test_a_yielding_lease_gives_no_card_a_run_cannot_start_on(self) -> None:
+        full, ok = card(host="box1"), card(host="box2")
+        full.state, full.unusable, full.note = "held", True, "disk full"
+        seen = [(c, report(c)) for c in (full, ok)]
+        yielding = frozenset({ls.card_key(full)})
+        args = argparse.Namespace(any=True, count=1, cards=[], min_free_gb=0, holder="s", pool=None)
+        taken = {ls.card_key(full): lease_on(full)}
+        self.assertEqual([c.host for c, _ in res._choose(seen, taken, args, yielding)], ["box2"])
+        args.any, args.cards = False, ["box1:1"]
+        with self.assertRaises(res.Busy) as ctx:
+            res._choose(seen, taken, args, yielding)
+        self.assertIn("disk full", str(ctx.exception))
 
     def test_share_joins_the_holders_own_lease_before_any_run_uses_it(self) -> None:
         """Parallel launches to one card: the second's --share joins the lease the first just took, not refuse."""

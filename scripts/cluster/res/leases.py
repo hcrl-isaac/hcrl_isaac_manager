@@ -442,7 +442,7 @@ def _activity(lease: Lease, card: Card) -> bool | None:
     lease.conflict = False
     # busy without a listed process: in use but unattributable (Ray). Retained memory with no process and no
     # utilization is a finished run holding VRAM, not work.
-    return card.state == "busy" or (card.state == "held" and card.util >= HELD_UTIL)
+    return card.in_use and (card.state == "busy" or card.util >= HELD_UTIL)
 
 
 def keep_cut_runs(released: list[tuple[Lease, str]]) -> None:
@@ -507,7 +507,7 @@ def reconcile(
         card = cards.get(lease.key)
         if lease.expires and now >= lease.expires:
             why = "time box ended"
-            if card is not None and card.state in ("busy", "held"):
+            if card is not None and card.in_use:
                 run = f" --run {lease.run}" if lease.run else ""
                 why += (
                     f"; its run still holds the card: take it back with `pls res claim {lease.card.split(' ')[0]}"
@@ -578,7 +578,7 @@ def new_lease(
         note=note,
         created=now,
         expires=now + for_s if for_s else 0.0,
-        last_active=now if card.state in ("busy", "held") and not shared else 0.0,
+        last_active=now if card.in_use and not shared else 0.0,
         run=run,
         previous=previous,
         shared=shared,

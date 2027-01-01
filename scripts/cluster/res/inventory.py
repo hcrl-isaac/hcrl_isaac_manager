@@ -26,7 +26,7 @@ from pathlib import Path
 
 RES_DIR = Path(__file__).resolve().parent
 MANAGER_DIR = RES_DIR.parents[2]
-# A run's stage, outputs and own code copies take 1.7 GB at the median, 3.2 GB at p95 and 8.8 GB at p99 (2165 runs).
+# Covers nearly every run's stage, outputs and code copies (p95 3.2 GB, p99 8.8 GB).
 SSH_MIN_FREE_DISK_GB = 5
 
 
@@ -161,8 +161,9 @@ def min_free_disk_gb(pool: Pool) -> float:
 
 def free_disk_command(path: str) -> str:
     """Shell command that prints the KiB free on the filesystem holding ``path``, which need not exist yet."""
-    up = f'd={shlex.quote(path)}; while [ ! -e "$d" ]; do d=$(dirname "$d"); done'
-    return f"{up}; timeout 20 df -Pk \"$d\" | awk 'NR == 2 {{print $4}}'"
+    read = f'd={shlex.quote(path)}; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d"'
+    # one limit over both: on a hung mount the walk blocks as df does
+    return f"timeout -k 2 10 bash -c {shlex.quote(read)} | awk 'NR == 2 {{print $4}}'"
 
 
 def ssh_pool_of(host: str, pools: list[Pool]) -> Pool | None:
@@ -321,7 +322,8 @@ def cmd_add(argv: list[str]) -> None:
         for key, val in (("min_free_disk_gb", args.min_free_disk_gb), ("max_hours", args.max_hours)):
             if val is not None:
                 if val < 0 or (val == 0 and key == "max_hours"):  # 0 GB turns the disk check off
-                    ap.error(f"--{key.replace('_', '-')} takes a positive number, not {val:g}")
+                    takes = "a positive number" if key == "max_hours" else "0 or more"
+                    ap.error(f"--{key.replace('_', '-')} takes {takes}, not {val:g}")
                 settings[key] = int(val) if val == int(val) else val
         if args.desktop:
             settings["desktop"] = True

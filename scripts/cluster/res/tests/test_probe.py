@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import probe
 from inventory import Pool, free_disk_command
 from probe import Card, Desktop, ProbeError, Proc, Report, _gres_gpus, parse_gpu_query, ray_card, short_cmd
-from res import merge_duplicates
+from res import merge_duplicates, probe_all
 
 CARDS = """\
 0, GPU-a, NVIDIA A100 80GB PCIe, 18584, 81920, 97
@@ -196,7 +197,7 @@ class FullDiskTest(unittest.TestCase):
         pool = Pool("lab", "ssh", {"hosts": ["box"], "user": "me", "scratch": "/scratch/me", **settings})
         done = subprocess.CompletedProcess([], 0, output() + disk, "")
         with mock.patch.object(probe, "_run", return_value=done) as run:
-            report = probe.probe_ssh_host(pool, "box")
+            report = probe_all([pool])[0]
         self.assertEqual(report.error, "")
         return report.cards, run.call_args.args[0][-1]
 
@@ -225,6 +226,16 @@ class FullDiskTest(unittest.TestCase):
             cmd = free_disk_command(f"{tmp}/it's/not there")
             out = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True).stdout
         self.assertGreater(int(out), 0)
+
+    def test_a_hung_mount_gives_no_reading_in_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            slow = Path(tmp) / "dirname"
+            slow.write_text("#!/bin/sh\nsleep 30\n")
+            slow.chmod(0o755)
+            cmd = free_disk_command(f"{tmp}/not there").replace("timeout -k 2 10", "timeout -k 1 1")
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
+            done = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(done.stdout, "")
 
 
 class ParseFailureTest(unittest.TestCase):
@@ -329,6 +340,25 @@ class MergeDuplicatesTest(unittest.TestCase):
         a, b = _cards("busy", "busy")
         card = merge_duplicates([Report("local", "local", [a]), Report("ray", "ray", [b])])[0].cards[0]
         self.assertEqual(([p.pid for p in card.procs], card.note), ([1, 2], "a; b"))
+
+    def test_one_pools_full_disk_leaves_the_card_of_another_pool_alone(self) -> None:
+        for full_first in (True, False):
+            a, b = _cards("free", "free")
+            (a if full_first else b).disk_full = "disk full"
+            reports = merge_duplicates([Report("local", "local", [a]), Report("lab/h", "ssh", [b])])
+            probe.hold_full_disks(reports)
+            card = reports[0].cards[0]
+            self.assertEqual(
+                (card.state, card.unusable, card.hold_only), (("free", "held")[full_first], *[full_first] * 2)
+            )
+
+    def test_a_card_cuda_hides_is_unusable_in_every_pool(self) -> None:
+        for state, hold_only in (("free", True), ("busy", False), ("held", False)):
+            a, b = _cards(state, "held")
+            b.unusable = b.hold_only = True
+            card = merge_duplicates([Report("local", "local", [a]), Report("lab/h", "ssh", [b])])[0].cards[0]
+            self.assertEqual((card.unusable, card.hold_only), (True, hold_only), state)
+            self.assertEqual(card.state, "busy" if state == "busy" else "held")
 
 
 @contextlib.contextmanager
