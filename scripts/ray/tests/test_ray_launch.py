@@ -7,12 +7,14 @@ import os
 import shlex
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import job_cfg
 import preflight
 from job_args import split_jobs
 from worktree_env import set_worktree, workspace_repos
@@ -100,6 +102,21 @@ class FileMountsTest(unittest.TestCase):
         self.assertIn('/resources/IsaacLab/apps": "/workspace/IsaacLab/apps"', out)
         self.assertIn('/resources/robot_rl": "/workspace/ext/robot_rl"', out)
         self.assertNotIn("/workspace/ext/isaaclab", out)
+
+    def test_a_set_worktree_the_job_does_not_ship_is_named(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            for repo in ("robot_rl", "hcrl_retargeting", "hcrl_robots"):
+                Path(d, "resources", repo, "worktrees", "feat").mkdir(parents=True)
+            Path(d, "resources", "robot_rl", "worktrees", "feat", "setup.py").write_text("")
+            script = Path(__file__).resolve().parents[1] / "build_file_mounts.py"
+            env = {**os.environ, "WORKSPACE_DIR": d, "WT": "feat"}
+            run = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+        self.assertIn('robot_rl/worktrees/feat": "/workspace/ext/robot_rl"', run.stdout)
+        for repo in ("hcrl_retargeting", "hcrl_robots"):  # hcrl_robots is no Python package, so it is not mounted
+            self.assertNotIn(repo, run.stdout)
+            self.assertIn(f"{repo} is not in this run's worktree set", run.stderr)
 
 
 class SubmitConfigTest(unittest.TestCase):
@@ -214,11 +231,11 @@ class PreflightTest(unittest.TestCase):
     def test_finds_every_exported_policy_and_style_data(self) -> None:
         self.assertEqual(preflight.artifact_only_dirs(str(self.root), "fbexplore_tasks"), self.all)
 
-    def run_main(self, published: set[str]) -> int:
+    def run_main(self, published: set[str], *command: str) -> int:
         preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
         preflight._published_rel_paths = lambda: published
         try:
-            preflight.main()
+            preflight.main(*command)
         except SystemExit as exc:
             return exc.code
         return 0
@@ -229,6 +246,35 @@ class PreflightTest(unittest.TestCase):
     def test_fails_naming_the_missing_dir(self) -> None:
         self.assertEqual(self.run_main(set(self.all[:-1])), 1)
 
+    def test_only_entries_the_cfgs_reference_count(self) -> None:
+        missing = "fbexplore_tasks/fbexplore_tasks/policies/fbcpr/t1/bfmzero_a"
+        published = set(self.all) - {missing}
+        for used, code in (("bfmzero_a/policy.pt", 1), ("bfmzero_a", 1), ("bfmzero_ab/policy.pt", 0), ("other", 0)):
+            blob = json.dumps({"policy": f"/elsewhere/wt/fbexplore_tasks/policies/fbcpr/t1/{used}"})
+            with self.subTest(used=used), mock.patch.object(preflight, "job_cfgs", lambda args, wt, b=blob: b):
+                self.assertEqual(self.run_main(published, "job", "--task", "T1-Kick-v0"), code)
+
+    def test_every_entry_counts_when_the_cfgs_are_unknown(self) -> None:
+        published = set(self.all[:-1])
+        self.assertEqual(self.run_main(published, "job", "--num_envs", "8"), 1)  # no --task
+        failed = mock.Mock(returncode=1, stderr="KeyError: no such task")
+        with mock.patch.object(preflight.subprocess, "run", return_value=failed):
+            self.assertEqual(self.run_main(published, "job", "--task", "Unknown-v0"), 1)
+
+    def test_a_script_is_checked_against_every_entry(self) -> None:
+        published = set(self.all[:-1])
+        with mock.patch.object(preflight.subprocess, "run", side_effect=AssertionError("cfgs built")):
+            self.assertEqual(self.run_main(published, "run", "a_tasks/scripts/x.py", "--task", "T1-Kick-v0"), 1)
+
+    def test_every_job_of_a_submit_is_read(self) -> None:
+        def build(cmd: list[str], **_: object) -> mock.Mock:
+            Path(cmd[2]).write_text(" ".join(cmd[3:]))
+            return mock.Mock(returncode=0, stderr="")
+
+        with mock.patch.object(preflight.subprocess, "run", side_effect=build):
+            blob = preflight.job_cfgs(("--task", "A-v0", "*", "--task", "B-v0", "env.x=1"), "")
+        self.assertEqual(blob, "--task A-v0\n--task B-v0 env.x=1")
+
     def test_unreadable_wandb_warns_and_passes(self) -> None:
         preflight.mounted_sources = lambda wt: [(str(self.root), "fbexplore_tasks")]
 
@@ -237,6 +283,103 @@ class PreflightTest(unittest.TestCase):
 
         preflight._published_rel_paths = boom
         preflight.main()
+
+
+class SyncTest(unittest.TestCase):
+    """What a submit uploads: only published artifacts that the job uses and whose data changed here."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.published: list[str] = []
+        self.manifests: dict[str, dict] = {}
+        self.specs = [self._artifact("a_tasks/a_tasks/policies/x/t1/used"), self._artifact("motion_datasets")]
+        module = types.SimpleNamespace(
+            discover=lambda: self.specs,
+            _present=os.path.exists,
+            _project=lambda: "me/hcrl_resources",
+            _upload_files=lambda src: [(str(f), str(f.relative_to(src))) for f in Path(src).rglob("*") if f.is_file()],
+            publish=lambda dest, *, name, tier, extra_paths: self.published.append(name),
+        )
+        api = types.SimpleNamespace(artifact=self._remote)
+        self.blob = '{"path": "/r/a_tasks/worktrees/wt/a_tasks/policies/x/t1/used/policy.pt"}'
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / ".env.wandb").touch()
+        for patch in (
+            mock.patch.object(preflight, "WORKSPACE_DIR", str(self.root)),
+            mock.patch.object(preflight, "_artifacts_module", lambda: module),
+            mock.patch.dict(sys.modules, {"wandb": types.SimpleNamespace(Api=lambda: api)}),
+            mock.patch.object(preflight, "job_cfgs", lambda args, wt: self.blob if args else None),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _artifact(self, rel: str) -> types.SimpleNamespace:
+        dest = self.root / rel
+        dest.mkdir(parents=True)
+        (dest / "policy.pt").write_bytes(b"weights")
+        (dest / "README.md").write_text("docs")
+        self.manifests[rel] = {
+            f.name: types.SimpleNamespace(size=f.stat().st_size, digest=preflight._digest(str(f)))
+            for f in dest.iterdir()
+        }
+        return types.SimpleNamespace(key=rel, rel_path=rel, dest=str(dest), version="v3", tier="cache",
+                                     extra_rel_paths=(), extra_dests=())  # fmt: skip
+
+    def _remote(self, ref: str) -> types.SimpleNamespace:
+        key = ref.removeprefix("me/hcrl_resources/").removesuffix(":v3")
+        return types.SimpleNamespace(manifest=types.SimpleNamespace(entries=self.manifests[key]))
+
+    def sync(self, *command: str) -> list[str]:
+        preflight.sync_artifacts(*command)
+        return self.published
+
+    def test_unchanged_artifacts_upload_nothing_and_build_no_cfgs(self) -> None:
+        with mock.patch.object(preflight, "job_cfgs", side_effect=AssertionError("cfgs built")):
+            self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_a_docs_only_change_uploads_nothing(self) -> None:
+        for spec in self.specs:
+            Path(spec.dest, "README.md").write_text("other docs")
+            Path(spec.dest, "NOTES.md").write_text("new docs")
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_only_the_changed_artifact_the_job_uses_uploads(self) -> None:
+        for spec in self.specs:
+            Path(spec.dest, "policy.pt").write_bytes(b"WEIGHTS")  # same size
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [self.specs[0].key])
+
+    def test_a_changed_artifact_named_by_resources_uploads(self) -> None:
+        Path(self.specs[1].dest, "policy.pt").write_bytes(b"other")
+        for flag in (["--resources", "x,motion_datasets"], ["--resources=motion_datasets"]):
+            with self.subTest(flag=flag):
+                self.published.clear()
+                self.assertEqual(self.sync("job", "--task", "B-v0", "*", "--task", "A-v0", *flag), ["motion_datasets"])
+
+    def test_nothing_uploads_without_the_wandb_env_file(self) -> None:
+        Path(self.specs[0].dest, "policy.pt").write_bytes(b"other")
+        (self.root / "scripts" / ".env.wandb").unlink()
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+    def test_a_script_uploads_every_changed_artifact(self) -> None:
+        Path(self.specs[1].dest, "new.pt").write_bytes(b"x")
+        self.assertEqual(self.sync("run", "a_tasks/scripts/x.py", "--resources"), ["motion_datasets"])  # its own flag
+
+    def test_failures_do_not_stop_the_submit(self) -> None:
+        self.manifests.clear()  # neither artifact's published version can be read
+        self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+        with mock.patch.object(preflight, "_artifacts_module", side_effect=OSError("offline")):
+            self.assertEqual(self.sync("job", "--task", "A-v0"), [])
+
+
+class JobArgsTest(unittest.TestCase):
+    def test_overrides_are_told_from_flag_values(self) -> None:
+        tokens = ["--task=T1-Kick-v0", "--run_name", "env.x=1", "--max_iterations", "5", "--headless", "env.y=[1,2]",
+                  "physics=physx", "agent.lr=1"]  # fmt: skip
+        args, overrides = job_cfg.parse_job(tokens)
+        self.assertEqual(args.task, "T1-Kick-v0")
+        self.assertEqual(overrides, ["env.y=[1,2]", "physics=physx", "agent.lr=1"])
 
 
 class WorktreeDataTest(unittest.TestCase):
@@ -285,6 +428,10 @@ class WorktreeDataTest(unittest.TestCase):
 
     def test_matching_worktree_data_passes(self) -> None:
         self.assertEqual(self.run_main(b"140 columns")[0], 0)
+
+    def test_differing_data_the_job_does_not_use_passes(self) -> None:
+        with mock.patch.object(preflight, "job_cfgs", lambda args, wt: "{}"):
+            self.assertEqual(self.run_main(b"134 columns")[0], 0)
 
     def test_lfs_pointers_are_refused_with_the_pull(self) -> None:
         pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:ab\nsize 9\n"

@@ -98,6 +98,16 @@ else
     echo "PASS source/ alone is not bound (Isaac Lab cannot find its root from it)"
 fi
 rm -rf "$TREE/resources/IsaacLab"
+
+# the entrypoint finds only packages at a repo's root
+mkdir -p "$TREE/resources/hcrl_retargeting/holosoma_retargeting"
+sed -i '$a echo "nested ${APPTAINERENV_PYTHONPATH:-none}"' "$T/bin/apptainer"
+NODE_EXEC_RESOURCES="$TREE/resources" run > "$T/out" 2>&1
+check "a package below its repo's root is on the container's PYTHONPATH" \
+    "nested /workspace/ext/hcrl_retargeting/holosoma_retargeting"
+rm -rf "$TREE/resources/hcrl_retargeting"
+NODE_EXEC_RESOURCES="$TREE/resources" run > "$T/out" 2>&1
+check "without one PYTHONPATH is left to the entrypoint" "nested none"
 run > "$T/out" 2>&1
 check "without one the image's Isaac Lab is used" "src none"
 

@@ -25,6 +25,7 @@ from unittest import mock
 RES = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RES))
 import checkpoints as ck
+import detach
 import evaluate as ev
 import follow
 import leases as ls
@@ -102,6 +103,7 @@ class Isolated(unittest.TestCase):
             mock.patch.object(ls, "STORE", self.tmp / "leases.json"),
             mock.patch.object(ev, "wandb_env", return_value={}),
             mock.patch.object(ev, "prune_ssh_runs"),  # detached: it would outlive the test (test_prune.py runs it)
+            mock.patch.object(detach, "_scope", return_value=[]),  # systemd can keep a test run's emptied scope
         ]
         for p in self.patches:
             p.start()
@@ -770,6 +772,20 @@ class LocalCodeTest(unittest.TestCase):
         (self.tmp / "resources" / "holosoma" / "worktrees" / "solo").mkdir()
         self.assertTrue(ev.local_code(str(self.tmp), "solo")["holosoma"].endswith("holosoma/worktrees/solo"))
 
+    def test_a_retargeting_or_vlm_worktree_joins_the_set(self) -> None:
+        for repo in ("hcrl_retargeting", "hcrl_vlm"):
+            (self.tmp / "resources" / repo / "worktrees" / "wt").mkdir(parents=True)
+            self.assertTrue(ev.local_code(str(self.tmp), "wt")[repo].endswith(f"{repo}/worktrees/wt"))
+            self.assertNotIn(repo, ev.local_code(str(self.tmp), ""), "a main checkout never ships")
+
+    def test_a_worktree_the_run_does_not_ship_is_named(self) -> None:
+        for repo in ("IsaacLab", "motion_datasets"):
+            (self.tmp / "resources" / repo / "worktrees" / "wt").mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            ev.local_code(str(self.tmp), "wt")
+        self.assertIn("IsaacLab is not in this run's worktree set", err.getvalue())
+        self.assertNotIn("motion_datasets", err.getvalue(), "it ships as data")
+
     def test_a_set_without_a_holosoma_worktree_is_unchanged(self) -> None:
         """holosoma's main checkout is never shipped: without its worktree the target's own install is imported."""
         (self.tmp / "resources" / "holosoma" / "worktrees" / "other").mkdir(parents=True)
@@ -880,14 +896,17 @@ class SshStageTest(Isolated):
     def test_a_root_install_fills_in_repos_the_box_workspace_lacks(self) -> None:
         """A box workspace without motion_datasets still resolves it, from the --root install's copy."""
         root = self.tmp / "isaac3"
-        for repo in ("motion_datasets", "hcrl_robots"):
+        for repo in ("motion_datasets", "hcrl_robots", "hcrl_retargeting"):
             (root / "resources" / repo).mkdir(parents=True)
+            (root / "resources" / repo / "README.md").write_text("")
+        (self.ws / "resources" / "hcrl_retargeting" / "logs").mkdir(parents=True)  # an earlier run's output dirs
         stage = ev.Stage(self.t)
         stage.make()
         with contextlib.redirect_stderr(io.StringIO()):
             stage.sync_code({"robot_rl": str(self.src)}, root=str(root))
         res = f"{stage.dir}/resources"
-        self.assertEqual(os.path.realpath(f"{res}/motion_datasets"), str(root / "resources/motion_datasets"))
+        for repo in ("motion_datasets", "hcrl_retargeting"):
+            self.assertEqual(os.path.realpath(f"{res}/{repo}"), str(root / "resources" / repo))
         self.assertEqual(
             os.path.realpath(f"{res}/hcrl_robots"), str(self.ws / "resources/hcrl_robots"), "the workspace's copy wins"
         )
@@ -1793,6 +1812,9 @@ class EvalRunTest(Isolated):
             time.sleep(0.2)
         pid = self._pid((stage / "log").read_text())
         self.assertTrue(_alive(pid))
+        runner = Path(f"/proc/{(stage / 'pid').read_text()}/stat").read_text().rsplit(")", 1)[1].split()
+        self.assertEqual((stage / "wrapper.log").read_text(), "", "the run's output goes to its log alone")
+        self.assertNotEqual(int(runner[1]), os.getpid(), "a kill of the launch's process tree misses the run")
         self.assertFalse((stage / "env").exists(), "credentials removed once the run read them")
         [lease] = self._leases()
         self.assertEqual(lease.stage, str(stage), "the lease records the detached run's stage")

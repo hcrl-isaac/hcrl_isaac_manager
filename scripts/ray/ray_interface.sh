@@ -36,17 +36,6 @@ check_docker_version() {
     fi
 }
 
-# Sync managed large-file resources to W&B so the cluster fetches current versions; failure is non-fatal.
-sync_resources() {
-    local mgr="$WORKSPACE_DIR" up
-    up="$mgr/resources/hcrl_isaaclab/scripts/tools/upload_artifacts.py"
-    if [ ! -f "$mgr/scripts/.env.wandb" ] || [ ! -f "$up" ]; then
-        return 0
-    fi
-    echo "[INFO] Syncing managed resources to W&B (refresh)..."
-    ( set -a; . "$mgr/scripts/.env.wandb"; set +a; python "$up" ) || echo "[WARN] resource sync failed; submitting with existing artifacts."
-}
-
 # Render the job configs from their templates. WT=<name> routes ext_dir + file mounts
 # through resources/<repo>/worktrees/<name> wherever one exists.
 render_job_configs() {  # render_job_configs <ray_user_id> : into $CONFIG_DIR (this script's dir unless a submit set it)
@@ -151,15 +140,16 @@ fi
 command=$1
 shift
 
-# Every job-submitting subcommand belongs in this list: it re-renders the job configs and syncs resources.
+# Every job-submitting subcommand belongs in this list: it re-renders the job configs and runs the preflight.
 case "$command" in
     job|job_distributed|run|bench)
-        prepare_submit; sync_resources
-        # every dir the job leaves to W&B artifacts must have one, or the job would only fail on the cluster
+        prepare_submit
+        # uploads the changed artifacts the job uses; then every entry it needs from W&B must have one,
+        # or the job would only fail on the cluster
         venv_py="$WORKSPACE_DIR/ilab/bin/python"
         [ -x "$venv_py" ] || venv_py="python3"
         ( mgr="$WORKSPACE_DIR"; set -a; [ -f "$mgr/scripts/.env.wandb" ] && . "$mgr/scripts/.env.wandb"
-          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" ) || exit 1
+          set +a; "$venv_py" "$SCRIPT_DIR/preflight.py" "$command" "$@" ) || exit 1
         ;;
 esac
 
