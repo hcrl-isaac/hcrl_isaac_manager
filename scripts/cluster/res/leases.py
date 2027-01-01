@@ -14,6 +14,7 @@ import errno
 import fcntl
 import getpass
 import json
+import os
 import sys
 import time
 import uuid
@@ -170,6 +171,23 @@ def joiners_live(lease: Lease, but: int = 0) -> list[int]:
 def in_use(lease: Lease) -> bool:
     """True when a run may be on the lease: a live `pls run` or batch, or a detached run's recorded stage."""
     return runner_live(lease) or batch_live(lease) or bool(lease.stage or lease.stages) or bool(joiners_live(lease))
+
+
+def run_live(lease: Lease, card: Card, alive: Collection[str]) -> bool:
+    """True while the leased card is not free for the holder's next run: one runs, stages, boots or has yet to drain.
+
+    Args:
+        lease: The holder's lease.
+        card: Its card, as just probed.
+        alive: Ids of leases whose detached run still runs; a recorded stage alone may be a finished run's.
+    """
+    if lease.id in alive or runner_live(lease) or joiners_live(lease):
+        return True
+    if batch_live(lease) and lease.batch_pid != os.getppid():  # a batch's own job is not in its own way
+        return True
+    if lease.shared and card.state in ("busy", "held") and not card.unusable:  # the card's other users do not count
+        return bool(_activity(lease, card))
+    return card.state != "free"
 
 
 @dataclass

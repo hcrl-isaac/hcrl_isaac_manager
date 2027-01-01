@@ -356,20 +356,20 @@ done
 
 
 def box_cpu_state(target: str, stages: list[str], start_min: int = 60) -> tuple[int, set[str]] | None:
-    """An ssh box's core count, and which of the given ``pls run`` stage dirs' runs are gone there.
+    """A box's core count, and which of the given ``pls run`` stage dirs' runs are gone there.
 
     Args:
-        target: ``user@fqdn`` of the box.
-        stages: Stage dirs of CPU runs on the box.
+        target: ``user@fqdn`` of the box ("" = this machine).
+        stages: Stage dirs of runs on the box.
         start_min: Minutes a stage may stay without a pid (staging) before it counts as gone.
 
     Returns:
         (nproc, ended stage dirs), or None when the box could not be read (its leases are then left alone).
     """
     script = f"CPU_START_MIN={int(start_min)}; {CPU_QUERY}"
-    remote = " ".join(["bash", "-c", shlex.quote(script), "_", *(shlex.quote(s) for s in stages)])
+    cmd = ["bash", "-c", script, "_", *stages]
     try:
-        res = _run([SSH, *SSH_OPTS, target, remote], timeout=40)
+        res = _run([SSH, *SSH_OPTS, target, shlex.join(cmd)] if target else cmd, timeout=40)
     except subprocess.TimeoutExpired:
         return None
     lines = res.stdout.splitlines()

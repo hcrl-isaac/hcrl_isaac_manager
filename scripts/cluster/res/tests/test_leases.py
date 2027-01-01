@@ -816,6 +816,80 @@ class CommandTest(CommandBase):
         self.assertEqual(ns.reused, {first.id})
         self.assertEqual([x.id for x in self.leases()], [first.id])
 
+    def test_a_run_reuses_the_holders_own_lease_only_once_no_run_is_on_it(self) -> None:
+        self.claim("mckennie:0")
+        [lease] = self.leases()
+        self.claim("mckennie:0", reuse=True)
+        self.assertEqual([x.id for x in self.leases()], [lease.id], "an idle lease is run on as it is")
+
+        def refused(**marks: object) -> None:
+            with ls.locked_store() as leases:
+                for key, val in marks.items():
+                    setattr(leases[0], key, val)
+            with self.subTest(marks), self.assertRaises(res.Busy) as ctx:
+                self.claim("mckennie:0", reuse=True)
+            self.assertIn("is yours", str(ctx.exception.code))
+
+        with mock.patch.object(ls, "pls_run_live", lambda pid: pid == 7):
+            refused(runner_pid=7)
+            refused(runner_pid=0, joined=[7])
+        with mock.patch.object(ls, "batch_live", lambda x: x.batch_pid == 7):
+            refused(joined=[], batch_pid=7)
+        with mock.patch.object(ls, "batch_live", lambda x: True), ls.locked_store() as leases:
+            leases[0].batch_pid = os.getppid()
+        with mock.patch.object(ls, "batch_live", lambda x: True):
+            self.claim("mckennie:0", reuse=True)  # a batch's own job
+        with mock.patch.object(res, "live_runs", return_value=({}, {lease.id})):
+            refused(batch_pid=0, stage="/s/a", stages=["/s/a"])
+        self.claim("mckennie:0", reuse=True)  # its recorded run ended
+        for state in ("busy", "held", "unknown"):
+            self.cards = [card(index=0, state=state)]
+            refused()
+        self.assertEqual([x.id for x in self.leases()], [lease.id])
+
+    def test_a_run_detached_since_the_live_check_still_holds_its_card(self) -> None:
+        self.claim("mckennie:0")
+
+        def checked(_: object) -> tuple:
+            with ls.locked_store() as leases:
+                leases[0].stage, leases[0].stages = "/s/new", ["/s/new"]
+            return {}, set()
+
+        with mock.patch.object(res, "live_runs", checked), self.assertRaises(res.Busy):
+            self.claim("mckennie:0", reuse=True)
+
+    def test_a_shared_lease_is_reused_beside_the_cards_other_user(self) -> None:
+        other, own = Proc(1, 4000, "them"), Proc(2, 4000, "me")
+        self.cards = [card(index=0, state="busy")]
+        self.cards[0].procs = [other]
+        self.claim("mckennie:0", share=True, min_free_gb=10)
+        [lease] = self.leases()
+        with ls.locked_store() as leases:
+            leases[0].owner = "me"
+        self.claim("mckennie:0", reuse=True)
+        self.assertEqual([x.id for x in self.leases()], [lease.id])
+        self.cards[0].procs = [other, own]
+        with self.assertRaises(res.Busy):
+            self.claim("mckennie:0", reuse=True)
+
+    def test_a_detached_run_on_this_machine_is_checked_here(self) -> None:
+        stages = {}
+        for name in ("live", "done"):
+            d = Path(self.dir.name) / name
+            d.mkdir()
+            proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            (d / "pid").write_text(str(proc.pid))
+            stages[name] = (str(d), proc)
+        stages["done"][1].kill()
+        stages["done"][1].wait()
+        leases = [lease_on(card(index=i), stage=d, stages=[d]) for i, (d, _) in enumerate(stages.values())]
+        for lease in leases:
+            lease.report = "local"
+        ended = res.stage_run_states(leases, [Pool("local", "local", {})])
+        self.assertEqual(ended, {"local": {stages["done"][0]}})
+
     def test_joining_ones_own_busy_lease_still_needs_min_free_gb(self) -> None:
         self.claim("mckennie:2", share=True, min_free_gb=10)
         with self.assertRaises(SystemExit) as ctx:

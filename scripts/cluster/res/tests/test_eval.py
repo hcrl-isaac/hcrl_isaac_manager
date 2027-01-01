@@ -1212,6 +1212,44 @@ class SlurmEvalTest(Isolated):
             time.sleep(0.1)
         self.fail(f"no status in {stage}: {(stage / 'log').read_text() if (stage / 'log').exists() else '-'}")
 
+    def test_a_card_the_holders_own_run_is_on_is_waited_for_or_refused(self) -> None:
+        """The card still reads free while the first run boots: its live stage is what says it is taken."""
+        rc, out = self._eval("--detach", "--env", "MODE=hang")
+        self.assertEqual(rc, 0, out)
+        [lease], stage = self._leases(), self._stage()
+        self.assertEqual(lease.runner_pid, 0, "a detached run's stage, not its launcher, says it lives")
+        rc, out = self._eval("--detach")
+        self.assertIn(f"{lease.id}), but a run of yours is on it", str(rc), out)
+        sleeps = []
+
+        def stop_first(_: float) -> None:
+            sleeps.append(1)
+            (stage / "stop").touch()
+            self._status(stage)
+
+        real = time.sleep
+        with (
+            mock.patch.object(res, "WAIT_POLL_S", 0.123),
+            mock.patch.object(time, "sleep", side_effect=lambda s: stop_first(s) if s == 0.123 else real(s)),
+        ):
+            rc, out = self._eval("--detach", "--wait")
+        self.assertEqual((rc, len(sleeps)), (0, 1), out)
+        self.assertIn(f"using your lease {lease.id}", out)
+        [after] = self._leases()
+        self.assertEqual((after.id, len(after.stages)), (lease.id, 2), "the same lease, run on once the first ended")
+
+    def test_waiting_on_a_lease_by_id_waits_for_its_run_too(self) -> None:
+        rc, out = self._eval("--detach", "--env", "MODE=hang")
+        self.assertEqual(rc, 0, out)
+        [lease], stage = self._leases(), self._stage()
+        args = ev.parse_args([str(self.script), "--holder", "me", "--lease", lease.id, "--detach", "--wait", "1s"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ev.cmd_eval(args, [self.pool], self._claim)
+        self.assertIn("gave up waiting", str(cm.exception.code))
+        (stage / "stop").touch()
+        self._status(stage)
+
     def test_detached_run_executes_on_the_card_and_keeps_its_lease(self) -> None:
         rc, out = self._eval("--detach", "--env", "N=2", "--", "-x")
         self.assertEqual(rc, 0, out)
@@ -2156,8 +2194,8 @@ class LaunchSlotTest(unittest.TestCase):
         self.assertEqual(err.getvalue().count("had no free session"), 1, err.getvalue())
 
 
-class OwnLeaseTest(unittest.TestCase):
-    """`--on <card>` on a card the caller already leases runs on that lease instead of refusing."""
+class OwnCardTest(unittest.TestCase):
+    """`--on host:gpu` on a node two jobs share means the card of the job the caller's lease is on."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -2172,16 +2210,14 @@ class OwnLeaseTest(unittest.TestCase):
             leases.append(ev.ls.Lease("d1", "k4", "pepi:2", "larg", "Latent"))
             leases.append(ev.ls.Lease("c1", "k3", "pepi:-1", "larg", "Latent", cpus=4))
 
-    def test_the_callers_own_card_resolves_to_its_lease_in_either_spelling(self) -> None:
-        self.assertEqual(ev.own_lease("c571-003:3747515:6", "Latent"), "a6de9c")
-        self.assertEqual(ev.own_lease("c571-003:6", "Latent"), "a6de9c")
-        self.assertEqual(ev.own_lease("pepi:2", "Latent"), "d1", "an ssh box's card has no job label")
+    def test_the_callers_own_slurm_card_gets_its_leases_job(self) -> None:
+        self.assertEqual(ev.own_card("c571-003:3747515:6", "Latent"), "c571-003:3747515:6")
+        self.assertEqual(ev.own_card("c571-003:6", "Latent"), "c571-003:3747515:6")
 
-    def test_another_holders_card_another_job_or_a_cpu_lease_do_not(self) -> None:
-        self.assertEqual(ev.own_lease("c571-003:3747515:7", "Latent"), "", "a peer's lease stays the claim's to refuse")
-        self.assertEqual(ev.own_lease("c571-003:999:6", "Latent"), "")
-        self.assertEqual(ev.own_lease("pepi:-1", "Latent"), "")
-        self.assertEqual(ev.own_lease("horizon", "Latent"), "")
+    def test_any_other_card_stays_as_named(self) -> None:
+        for spec in ("pepi:2", "c571-003:7", "c571-003:999:6", "pepi:-1", "horizon"):
+            with self.subTest(spec):
+                self.assertEqual(ev.own_card(spec, "Latent"), spec)
 
 
 class ResolveRootTest(unittest.TestCase):
