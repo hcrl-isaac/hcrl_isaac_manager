@@ -102,6 +102,7 @@ class Isolated(unittest.TestCase):
             mock.patch.object(ev, "CKPT_CACHE", self.tmp / "cache" / "checkpoints"),
             mock.patch.object(ls, "STORE", self.tmp / "leases.json"),
             mock.patch.object(ev, "wandb_env", return_value={}),
+            mock.patch.object(ev, "prune_ssh_runs"),  # detached: it would outlive the test (test_prune.py runs it)
             mock.patch.object(detach, "_scope", return_value=[]),  # systemd can keep a test run's emptied scope
         ]
         for p in self.patches:
@@ -856,6 +857,19 @@ class SshStageTest(Isolated):
         self.assertEqual((snap / "mod.py").read_text(), "x = 1\n")
         self.assertEqual(stage.pp, [f"{stage.dir}/resources/robot_rl"])
         self.assertEqual(os.path.realpath(f"{stage.dir}/resources/hcrl_robots"), str(self.ws / "resources/hcrl_robots"))
+
+    def test_a_full_ssh_box_starts_a_prune_and_refuses(self) -> None:
+        pool = Pool("larg", "ssh", {"min_free_disk_gb": 10**9})
+        with self.assertRaises(SystemExit) as cm:
+            ev.check_free_disk(self.t, pool)
+        self.assertIn("nothing staged", str(cm.exception.code))
+        ev.prune_ssh_runs.assert_called_once_with(self.t, force=True)
+
+    def test_reusing_a_snapshot_marks_it_used(self) -> None:
+        mark = Path(os.path.realpath(f"{self._stage().dir}/resources/robot_rl")) / ".complete"
+        os.utime(mark, (1, 1))
+        self._stage()
+        self.assertGreater(mark.stat().st_mtime, time.time() - 60)
 
     def _data(self) -> Path:
         data = self.tmp / "local" / "motion_datasets_wt"

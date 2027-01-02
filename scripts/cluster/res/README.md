@@ -304,7 +304,16 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   train.py (its watch judges its end) and video_recorder.py (the line is a failed worker's, which it retries).
 - Everything goes to `<stage>/log`, which starts with a MANIFEST of each repo's commit and dirty count. The stage is
   removed after success; a failed run keeps its log, MANIFEST and run.sh (its checkpoints and credentials are always
-  removed). A lease the run took is released whatever happens. Old snapshots are not pruned yet.
+  removed). A lease the run took is released whatever happens.
+- Staging on an ssh box also starts `prune.py` there in the background, at most once a day (a launch refused by
+  `min_free_disk_gb` starts it at once). A run is finished when no lease or process names it and nothing in its stage
+  or work dir changed for 7 days. Its stage goes (log included), and so do the `model_<it>.pt` files it downloaded from
+  W&B into `logs/**/models/`. The rest of its work dir stays until someone deletes it: its own checkpoints, which may
+  not be in W&B, its results and its logs. Snapshots that no other run uses go once unused for 7 days (reuse counts).
+  `cache`, `artifacts`, `venvs` and any other name under `res-eval/` stay. A file or dir there that it cannot read may
+  name a snapshot, so every snapshot stays until that is fixed. Log: `<scratch>/res-eval/.prune.log`.
+  To turn pruning off for a box, add its short hostname on a line of `~/.pls-no-prune` in your home there: nothing on
+  it is deleted, whichever checkout launches. Boxes that share a home share the file.
 - `--cpus N` runs on N cores of an ssh box and leases no card, for a job that needs no GPU (`--on <host>`):
   `pls run --on <host> --cpus 24 --root <root> --detach --cmd -- python -m holosoma_retargeting ...`.
   The run sees no CUDA device (`CUDA_VISIBLE_DEVICES=""`), is pinned with `taskset` to the highest-numbered cores
