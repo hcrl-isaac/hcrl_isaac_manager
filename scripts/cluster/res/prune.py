@@ -40,7 +40,9 @@ def host_kept() -> str:
     home, host = Path.home(), socket.gethostname().split(".")[0].lower()
     try:
         lines = (home / KEEP_HOSTS).read_text().splitlines()
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if (home / KEEP_HOSTS).is_symlink():
+            return f"{home / KEEP_HOSTS} is a broken link: {exc}"
         return "" if home.is_dir() else f"no home dir {home} to look for {KEEP_HOSTS} in"
     except (OSError, UnicodeDecodeError) as exc:
         return f"could not read {home / KEEP_HOSTS}: {exc}"
