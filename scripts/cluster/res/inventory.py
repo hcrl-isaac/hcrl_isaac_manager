@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -25,6 +26,8 @@ from pathlib import Path
 
 RES_DIR = Path(__file__).resolve().parent
 MANAGER_DIR = RES_DIR.parents[2]
+# Covers nearly every run's stage, outputs and code copies (p95 3.2 GB, p99 8.8 GB).
+SSH_MIN_FREE_DISK_GB = 5
 
 
 def _main_checkout() -> Path:
@@ -149,6 +152,18 @@ def ssh_target(pool: Pool, host: str) -> str:
 def ssh_scratch(pool: Pool, user: str) -> str:
     """The dir an ssh pool's runs stage under: its ``scratch`` setting, else ``/var/local/<user>``."""
     return pool.settings.get("scratch", f"/var/local/{user}")
+
+
+def min_free_disk_gb(pool: Pool) -> float:
+    """The free disk a run needs under the pool's scratch dir: its ``min_free_disk_gb``, 0 for no minimum."""
+    return float(pool.settings.get("min_free_disk_gb", SSH_MIN_FREE_DISK_GB if pool.kind == "ssh" else 0))
+
+
+def free_disk_command(path: str) -> str:
+    """Shell command that prints the KiB free on the filesystem holding ``path``, which need not exist yet."""
+    read = f'd={shlex.quote(path)}; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d"'
+    # one limit over both: on a hung mount the walk blocks as df does
+    return f"timeout -k 2 10 bash -c {shlex.quote(read)} | awk 'NR == 2 {{print $4}}'"
 
 
 def ssh_pool_of(host: str, pools: list[Pool]) -> Pool | None:
@@ -278,7 +293,11 @@ def cmd_add(argv: list[str]) -> None:
         help="ssh: the Isaac Lab install root on every host that `pls run --detach -- train ... --video async` starts"
         " its run's recorder from (without --render, only for tasks whose RecordingCfg.format is viser)",
     )
-    ap.add_argument("--min-free-disk-gb", type=float, help="ssh: refuse to stage when scratch has less disk free (GB)")
+    ap.add_argument(
+        "--min-free-disk-gb",
+        type=float,
+        help="ssh: offer no card and stage nothing when scratch has less disk free (GB; default 5, 0: no check)",
+    )
     ap.add_argument("--max-hours", type=float, help="ssh: the longest a run may last; runs without --timeout get it")
     ap.add_argument(
         "--desktop", action="store_true", help="ssh: the cards are also your desktop's; your small apps leave them free"
@@ -302,8 +321,9 @@ def cmd_add(argv: list[str]) -> None:
             settings["recorder_root"] = args.recorder_root
         for key, val in (("min_free_disk_gb", args.min_free_disk_gb), ("max_hours", args.max_hours)):
             if val is not None:
-                if val <= 0:
-                    ap.error(f"--{key.replace('_', '-')} takes a positive number, not {val:g}")
+                if val < 0 or (val == 0 and key == "max_hours"):  # 0 GB turns the disk check off
+                    takes = "a positive number" if key == "max_hours" else "0 or more"
+                    ap.error(f"--{key.replace('_', '-')} takes {takes}, not {val:g}")
                 settings[key] = int(val) if val == int(val) else val
         if args.desktop:
             settings["desktop"] = True

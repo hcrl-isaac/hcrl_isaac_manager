@@ -10,7 +10,7 @@ import subprocess
 import urllib.request
 from dataclasses import asdict, dataclass, field
 
-from inventory import CLUSTER_CONFIG_DIR, Pool, ssh_scratch, ssh_target
+from inventory import CLUSTER_CONFIG_DIR, Pool, free_disk_command, min_free_disk_gb, ssh_scratch, ssh_target
 from sshslot import SSH
 
 # Idle cards read 0-545 MiB and the smallest card seen in use reads ~2.4 GB, so 1 GiB sits in that gap: at or
@@ -107,8 +107,15 @@ class Card:
     uuid: str = ""
     note: str = ""
     procs: list[Proc] = field(default_factory=list)
-    # no run can start here (CUDA hides it, or numbers it apart from nvidia-smi): held, and never shared either
+    # no run can start here (CUDA hides it or numbers it apart, or the host's disk is full): held, never shared either
     unusable: bool = False
+    hold_only: bool = False  # "held" only because it is unusable: nothing is using it
+    disk_full: str = ""  # why the disk of this pool's scratch dir has no room for a run
+
+    @property
+    def in_use(self) -> bool:
+        """Whether something is on the card, a run or memory one left behind."""
+        return self.state == "busy" or (self.state == "held" and not self.hold_only)
 
 
 @dataclass
@@ -277,11 +284,35 @@ def _hold_cards_cuda_hides(cards: list[Card], cuda: list[str], unmasked: bool) -
     why = f"CUDA lists {len(listed)} of {len(cards)} cards (hides gpu{', gpu'.join(str(c.index) for c in hidden)})"
     for card in cards:
         if card in hidden or unmasked:
-            card.unusable = True
-            if card.state == "free":
-                card.state = "held"
             extra = "" if card in hidden else ": an unmasked run here fails at CUDA init"
-            card.note = f"{why}{extra}" + (f"; {card.note}" if card.note else "")
+            _mark_unusable(card, f"{why}{extra}")
+
+
+def _mark_unusable(card: Card, why: str) -> None:
+    """Keep every new run off ``card``, for a reason that is not someone using it."""
+    card.unusable = True
+    if card.state == "free":
+        card.state, card.hold_only = "held", True
+    card.note = f"{why}; {card.note}" if card.note else why
+
+
+def _note_full_disk(cards: list[Card], out: str, scratch: str, need: float) -> None:
+    """Record on every card of a host that it has less than ``need`` GB free under ``scratch``; no reading, no change."""
+    kib = next((_int(line.removeprefix("@@DISK")) for line in out.splitlines() if line.startswith("@@DISK")), None)
+    if kib is None or kib / 1024**2 >= need:
+        return
+    why = f"disk full: {kib / 1024**2:.1f} GB free under {scratch}, below min_free_disk_gb {need:g}"
+    for card in cards:
+        card.disk_full = why
+
+
+def hold_full_disks(reports: list[Report]) -> None:
+    """Hold the cards of hosts whose disk is full.
+
+    Call it on merged reports: a pool's scratch dir says nothing about the same card in another pool.
+    """
+    for card in (c for r in reports for c in r.cards if c.disk_full):
+        _mark_unusable(card, card.disk_full)
 
 
 def _drop_stray_contexts(cards: list[Card]) -> None:
@@ -321,18 +352,21 @@ def probe_ssh_host(pool: Pool, host: str) -> Report:
         return Report(
             label, pool.kind, error=f"no ssh user: set user under [compute.{pool.name}] in compute.local.toml"
         )
+    user = ssh_target(pool, host).split("@")[0]
+    scratch, need = ssh_scratch(pool, user), min_free_disk_gb(pool)
+    query = GPU_QUERY + (f'echo "@@DISK $({free_disk_command(scratch)})"\n' if need else "")
     try:
-        res = _run([SSH, *SSH_OPTS, ssh_target(pool, host), REMOTE_QUERY], timeout=40)
+        res = _run([SSH, *SSH_OPTS, ssh_target(pool, host), f"bash -c {shlex.quote(query)}"], timeout=40)
     except subprocess.TimeoutExpired:
         return Report(label, pool.kind, error="unreachable (ssh timed out)")
-    user = ssh_target(pool, host).split("@")[0]
     desktop = None
     if pool.settings.get("desktop"):
-        marks = (ssh_scratch(pool, user) + "/", "res-eval")
+        marks = (scratch + "/", "res-eval")
         desktop = Desktop(user, int(pool.settings.get("desktop_mib", DESKTOP_MIB)), marks)
     try:
         unmasked = pool.settings.get("pin", "cvd") == "device"
         cards = parse_gpu_query(res.stdout, pool.name, host, desktop, unmasked)
+        _note_full_disk(cards, res.stdout, scratch, need)
         return Report(label, pool.kind, cards, owner=user)
     except ProbeError as exc:
         tail = res.stderr.strip().splitlines()[-1] if res.stderr.strip() else ""

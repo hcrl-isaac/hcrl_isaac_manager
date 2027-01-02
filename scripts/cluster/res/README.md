@@ -305,13 +305,14 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
 - Everything goes to `<stage>/log`, which starts with a MANIFEST of each repo's commit and dirty count. The stage is
   removed after success; a failed run keeps its log, MANIFEST and run.sh (its checkpoints and credentials are always
   removed). A lease the run took is released whatever happens.
-- Staging on an ssh box also starts `prune.py` there in the background, at most once a day (a launch refused by
-  `min_free_disk_gb` starts it at once). A run is finished when no lease or process names it and nothing in its stage
-  or work dir changed for 7 days. Its stage goes (log included), and so do the `model_<it>.pt` files it downloaded from
-  W&B into `logs/**/models/`. The rest of its work dir stays until someone deletes it: its own checkpoints, which may
-  not be in W&B, its results and its logs. Snapshots that no other run uses go once unused for 7 days (reuse counts).
-  `cache`, `artifacts`, `venvs` and any other name under `res-eval/` stay. A file or dir there that it cannot read may
-  name a snapshot, so every snapshot stays until that is fixed. Log: `<scratch>/res-eval/.prune.log`.
+- Staging on an ssh box also starts `prune.py` there in the background, at most once a day. A claim or launch refused
+  by `min_free_disk_gb` starts it at once, and an `--any` that passes over a full box starts it there within that
+  limit. A run is finished when no lease or process names it and nothing in its stage or work dir changed for 7 days.
+  Its stage goes (log included), and so do the `model_<it>.pt` files it downloaded from W&B into `logs/**/models/`.
+  The rest of its work dir stays until someone deletes it: its own checkpoints, which may not be in W&B, its results
+  and its logs. Snapshots that no other run uses go once unused for 7 days (reuse counts). `cache`, `artifacts`,
+  `venvs` and any other name under `res-eval/` stay. A file or dir there that it cannot read may name a snapshot, so
+  every snapshot stays until that is fixed. Log: `<scratch>/res-eval/.prune.log`.
   To turn pruning off for a box, add its short hostname on a line of `~/.pls-no-prune` in your home there: nothing on
   it is deleted, whichever checkout launches. Boxes that share a home share the file.
 - `--cpus N` runs on N cores of an ssh box and leases no card, for a job that needs no GPU (`--on <host>`):
@@ -329,14 +330,17 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   `/var/local/<user>/hcrl_isaac_manager` on ssh pools, this machine's checkout locally), `scratch` (default
   `/var/local/<user>`, `~/tmp` locally) and `pin`. Keep `scratch` on local disk, never a quota'd NFS home: snapshots,
   checkpoints and Kit caches live there.
-- Guardrails, for a box someone else also works at (e.g. a desktop with a small disk), all optional:
-  `min_free_disk_gb = N` refuses to stage (and releases the lease) when the filesystem holding `scratch` has less
-  than N GB free; `max_hours = H` refuses a `--timeout` over H and gives a run without one `--timeout H h`, and the runner
-  itself then stops the run's process group at the limit (TERM, KILL 60 s on), so a `--detach` run or one whose
-  session died is bounded too; `desktop = true` lets the login user's own processes under `desktop_mib` (default
-  2048) that are not pls runs (none with `scratch` or `res-eval` in their command line) leave the card free, listed
-  in its note as `desktop: ...`, and drops the utilization test for "held" (compositing keeps it up); memory nobody
-  lists still holds the card at `desktop_mib` or above. `max_hours` and `min_free_disk_gb` apply to `local` pools too.
+- `min_free_disk_gb = N` (default 5 on `ssh` pools, no check on `local`; 0 turns it off): while the filesystem holding
+  `scratch` has less than N GB free, every idle card of an `ssh` host reads `held` with the free space in its note, so
+  `status --free`, `--any` and `--share` pass over it and a named claim is refused with that reason. `pls run` checks
+  again before it stages (`--cpus` runs and `local` pools too), and releases the lease when it refuses.
+- Guardrails, for a box someone else also works at (e.g. a desktop), all optional: `max_hours = H` refuses a
+  `--timeout` over H and gives a run without one `--timeout H h`, and the runner itself then stops the run's process
+  group at the limit (TERM, KILL 60 s on), so a `--detach` run or one whose session died is bounded too;
+  `desktop = true` lets the login user's own processes under `desktop_mib` (default 2048) that are not pls runs (none
+  with `scratch` or `res-eval` in their command line) leave the card free, listed in its note as `desktop: ...`, and drops
+  the utilization test for "held" (compositing keeps it up); memory nobody lists still holds the card at `desktop_mib`
+  or above. `max_hours` applies to `local` pools too.
 
 ## Pools
 
