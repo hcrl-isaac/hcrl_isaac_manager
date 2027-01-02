@@ -1380,6 +1380,9 @@ exit "$rc"
 """
 
 
+PRUNE_START_S = 15  # how long a launch or claim waits for a box to start its prune
+
+
 def prune_ssh_runs(t: Target, force: bool = False) -> None:
     """Start prune.py detached on an ssh box, so a launch never waits on it; a failure to start it is no error.
 
@@ -1401,7 +1404,12 @@ def prune_ssh_runs(t: Target, force: bool = False) -> None:
     argv += ["--force"] if force else []
     start = f"nohup setsid nice flock -n {q(root + '/.prune.lock')} {shlex.join(argv)}"
     cmd = f"if [ -d {q(root)} ]; then {start} >> {q(root + '/.prune.log')} 2>&1 < /dev/null & fi"
-    if subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True).returncode == 0 and force:
+    try:
+        code = subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True, timeout=PRUNE_START_S).returncode
+    except subprocess.TimeoutExpired:
+        print(f"[res] {t.host} did not answer in {PRUNE_START_S} s: its prune may not have started", file=sys.stderr)
+        return
+    if code == 0 and force:
         print(
             f"[res] started a background prune of runs finished over {prune.KEEP_DAYS} days ago on {t.host}, unless its"
             f" ~/{prune.KEEP_HOSTS} lists it (log: {root}/.prune.log); check its free disk again in a few minutes",

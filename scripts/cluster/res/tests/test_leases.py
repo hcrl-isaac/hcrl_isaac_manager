@@ -862,6 +862,37 @@ class CommandTest(CommandBase):
             with ls.locked_store() as leases:
                 leases.clear()
 
+    def test_a_full_box_whose_prune_cannot_start_leaves_the_claim_alone(self) -> None:
+        import evaluate as ev
+
+        full, ok = card(host="box1"), card(host="box2")
+        full.disk_full = "disk full"
+        hold_full_disks([report(full)])
+        self.cards = [full, ok]
+        real_run = subprocess.run
+
+        def hang(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+            if "res-eval/.prune.lock" in cmd[-1]:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return real_run(cmd, **kw)
+
+        cases = (({}, "no ssh user"), ({"user": "me"}, "did not answer"))
+        for settings, said in cases:
+            self.pools, err = [Pool("larg", "ssh", settings)], io.StringIO()
+            with (
+                self.subTest(said=said),
+                mock.patch.dict(os.environ),
+                mock.patch.object(ev.subprocess, "run", hang),
+                contextlib.redirect_stderr(err),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                os.environ.pop("LARG_USER", None)
+                self.claim(any=True)
+                self.assertIn(said, err.getvalue())
+                self.assertEqual(self.stored(), ["box2:1"])
+            with ls.locked_store() as leases:
+                leases.clear()
+
     def test_a_yielding_lease_gives_no_card_a_run_cannot_start_on(self) -> None:
         full, ok = card(host="box1"), card(host="box2")
         full.state, full.unusable, full.note = "held", True, "disk full"

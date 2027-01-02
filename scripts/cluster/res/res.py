@@ -621,9 +621,9 @@ def stage_dir(stage: str, card: Card, pools: list[Pool]) -> str:
 
 
 def _prune_full_boxes(args: argparse.Namespace, pools: list[Pool], seen: list[tuple[Card, Report]]) -> None:
-    """Start the prune of finished runs on the full ssh boxes this claim named or, with --any, passed over.
+    """Start the prune of finished runs on the full ssh boxes this claim met, once per claim.
 
-    Each box is asked once per claim, however often ``--wait`` probes it. Only a named card skips the once-a-day limit.
+    Only a box named in the claim skips the once-a-day limit. A box whose prune can't start never fails the claim.
     """
     import evaluate as ev
 
@@ -633,7 +633,10 @@ def _prune_full_boxes(args: argparse.Namespace, pools: list[Pool], seen: list[tu
         if host in args.pruned or pool is None or not (args.any or host in named):
             continue
         args.pruned.add(host)
-        ev.prune_ssh_runs(ev.make_target(pool, host, 0), force=not args.any)
+        try:
+            ev.prune_ssh_runs(ev.make_target(pool, host, 0), force=not args.any)
+        except SystemExit as exc:  # the claim's leases are already stored
+            print(f"[res] did not prune {host}, whose disk is full: {exc.code}", file=sys.stderr)
 
 
 def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple[ls.Lease, Card, Report]], dict]:
