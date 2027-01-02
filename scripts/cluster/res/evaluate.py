@@ -27,7 +27,7 @@ import threading
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -185,11 +185,11 @@ def local_workspace() -> str:
     return str(Path(out).parent) if out else str(MANAGER_DIR)
 
 
-def own_lease(on: str, holder: str) -> str:
-    """The id of ``holder``'s lease on the card ``on`` names (``host:gpu`` or ``host:job:gpu``), else ""."""
+def own_card(on: str, holder: str) -> str:
+    """``on`` with the job of ``holder``'s lease filled in, since ``host:gpu`` may match a card in each of two jobs."""
     parts = on.split(":")
     if len(parts) not in (2, 3) or not parts[-1].isdigit():
-        return ""
+        return on
     card, job = f"{parts[0]}:{parts[-1]}", parts[1] if len(parts) == 3 else ""
     with ls.locked_store() as leases:
         # a SLURM lease records its card as a label, `host:gpu (job J)`
@@ -198,7 +198,7 @@ def own_lease(on: str, holder: str) -> str:
             for x in leases
             if x.holder == holder and x.card.split(" ")[0] == card and not x.cpus and (not job or x.job == job)
         ]
-    return mine[0].id if len(mine) == 1 else ""
+    return f"{parts[0]}:{mine[0].job}:{parts[-1]}" if len(mine) == 1 and mine[0].job else on
 
 
 def make_target(pool: Pool, host: str, gpu: int, job: str = "", uuid: str = "") -> Target:
@@ -2239,6 +2239,14 @@ def _set_joined(lease_ids: list[str], add: bool) -> None:
                 lease.joined = [p for p in lease.joined if p != pid and ls.pls_run_live(p)] + ([pid] if add else [])
 
 
+def _clear_runner(lease_ids: Collection[str]) -> None:
+    """Take this `pls run` off the leases as the process whose run is on their cards."""
+    with ls.locked_store() as leases:
+        for lease in leases:
+            if lease.id in lease_ids and lease.runner_pid == os.getpid():
+                lease.runner_pid = 0
+
+
 def _record_stage(lease_id: str, stage_dir: str, note: str = "") -> None:
     """Note the detached run's stage on its lease, beside any earlier ones, so `pls run --stop <lease>` finds them all.
 
@@ -2607,9 +2615,10 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 " --pool, lease:<id>, --gpus, --tree, --wait or --min-free-gb"
             )
         refuse_device(run_args)  # before anything is claimed
-    if args.on and args.gpus == 1 and not args.cpus and (own := own_lease(resolve_on(args.on, pools), args.holder)):
-        print(f"[res] {args.on} is already yours: running on its lease {own}", file=sys.stderr)
-        args.lease, args.on = own, None
+    if args.lease and args.wait is not None:  # wait for its card as for a named one
+        _, host, gpu, job, _ = _lease_card(args.lease, args.holder, pools)
+        if gpu >= 0:
+            args.lease, args.on = None, ":".join([host, *([job] if job else []), str(gpu)])
     taken, job, uuid, extra, reused = None, "", "", [], set()
     model = ""  # the claimed card's, for the render check
     if args.cpus:
@@ -2626,6 +2635,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.pool and named and not any(p.kind in SUPPORTED for p in named):
             make_target(named[0], "", 0)  # exits with the per-backend hint
         on = resolve_on(args.on, pools) if args.on else ""
+        on = own_card(on, args.holder) if args.gpus == 1 else on
         # a cluster job's cards only when named: --any stays on the boxes unless --pool picks a cluster
         usable = [p for p in pools if p.kind in SUPPORTED and (p.kind != "slurm" or on or p in named)]
         ns = argparse.Namespace(
@@ -2644,6 +2654,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             note=args.note or f"pls run {os.path.basename(script)}",
             for_=0.0,
             wait=args.wait,
+            reuse=args.gpus == 1,
             runner_pid=os.getpid(),
         )
         claimed = claim(ns, usable)[0]
@@ -2815,6 +2826,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             note = launch_note(args.note, local_file, run_args)
             for lease_id in (held, *(x.id for x in extra)):  # every card's lease names the run's stage
                 _record_stage(lease_id, stage.dir, note)
+            # from here the stage says whether the run lives: this process may watch on after the run is stopped
+            _set_joined(joins, add=False)
+            _clear_runner([held, *(x.id for x in extra)])
             _print_detached(stage, held, args.holder)
             rc = 0
             if not args.cmd and os.path.basename(script) == "train.py" and not getattr(args, "no_watch", False):
@@ -2847,7 +2861,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             staging.stop()
         for sig, old in handlers.items():
             signal.signal(sig, old)
-        _set_joined(joins, add=False)  # a detached run's recorded stage keeps the lease from here
+        _set_joined(joins, add=False)
         if detached:  # the run owns its stage and lease now
             sys.exit(rc)
         gone = True
@@ -2870,10 +2884,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 file=sys.stderr,
             )
         if reused and gone:  # the reused leases stay held, free for the holder's next run
-            with ls.locked_store() as leases:
-                for x in leases:
-                    if x.id in reused:
-                        x.runner_pid = 0
+            _clear_runner(reused)
     sys.exit(rc)
 
 
@@ -2943,7 +2954,8 @@ def parser() -> argparse.ArgumentParser:
         nargs="?",
         const=0.0,
         type=_duration,
-        help="when the card (or every --any match) is taken, wait for one to free (optionally at most this long)",
+        help="when the card (or every --any match) is taken, even by your own run, wait for one to free (optionally at"
+        " most this long)",
     )
     ev.add_argument("--note", default="", help="lease note")
     ev.add_argument(

@@ -252,10 +252,10 @@ def _settle(leases: list[ls.Lease], reservations: list[ls.Reservation]) -> None:
 
 
 def stage_run_states(leases: list[ls.Lease], pools: list[Pool]) -> dict[str, set[str]]:
-    """For each ssh box with leases that record a stage, the stage dirs whose run is gone there (one ssh per box).
+    """For each box with leases that record a stage, the stage dirs whose run is gone there (one ssh per ssh box).
 
     Args:
-        leases: The leases (only CPU leases and detached runs' card leases of the given pools' ssh boxes count).
+        leases: The leases (only CPU leases and detached runs' card leases on the given pools' boxes count).
         pools: Pools whose boxes to check.
 
     Returns:
@@ -265,12 +265,14 @@ def stage_run_states(leases: list[ls.Lease], pools: list[Pool]) -> dict[str, set
     for lease in leases:
         if ls.is_cpu(lease) or (lease.stage and not lease.job):
             by_label.setdefault(lease.report, []).extend(dict.fromkeys([*lease.stages, lease.stage]))
-    ssh_pools = {p.name: p for p in pools if p.kind == "ssh"}
+    boxes = {p.name: p for p in pools if p.kind in ("ssh", "local")}
     tasks = []
     for label, stages in by_label.items():
         name, _, host = label.partition("/")
-        pool = ssh_pools.get(name)
-        if pool is not None and host in pool.settings.get("hosts", []) and pool.settings.get("user"):
+        pool = boxes.get(name)
+        if pool is not None and pool.kind == "local":
+            tasks.append((label, "", [s for s in stages if s]))
+        elif pool is not None and host in pool.settings.get("hosts", []) and pool.settings.get("user"):
             tasks.append((label, ssh_target(pool, host), [s for s in stages if s]))
     if not tasks:
         return {}
@@ -280,11 +282,12 @@ def stage_run_states(leases: list[ls.Lease], pools: list[Pool]) -> dict[str, set
     return {label: state[1] for (label, _, _), state in zip(tasks, states, strict=True) if state is not None}
 
 
-def live_runs(pools: list[Pool]) -> tuple[dict[str, set[str]], set[str]]:
+def live_runs(pools: list[Pool]) -> tuple[dict[str, set[str]], set[str], set[str]]:
     """Check the runs behind the leases that record a stage, outside the lease lock (it reaches the boxes and logins).
 
     Returns:
-        (report label -> ended stage dirs on ssh boxes, ids of card leases whose detached run still runs).
+        (report label -> ended stage dirs on boxes, ids of card leases whose detached run still runs, ids of
+        those whose run could not be checked).
     """
     with ls.locked_store() as leases:
         staged = [x for x in leases if ls.is_cpu(x) or (x.stage and not x.job)]
@@ -295,15 +298,20 @@ def live_runs(pools: list[Pool]) -> tuple[dict[str, set[str]], set[str]]:
         for x in staged
         if not ls.is_cpu(x) and x.report in ended and any(s not in ended[x.report] for s in x.stages or [x.stage])
     }
-    return ended, alive | slurm_live(on_slurm, pools)
+    unread = {x.id for x in staged if not ls.is_cpu(x) and x.report not in ended}
+    beating, silent = slurm_live(on_slurm, pools)
+    return ended, alive | beating, unread | silent
 
 
 SLURM_BEAT_S = 120  # a live SLURM runner touches its stage's heartbeat every 2 s
 
 
-def slurm_live(leases: list[ls.Lease], pools: list[Pool]) -> set[str]:
-    """Ids of SLURM card leases whose detached run is still alive (fresh heartbeat, no status), one login call per
-    cluster; a run that idles its card between bursts (a --follow scorer) otherwise reads as an idle lease."""
+def slurm_live(leases: list[ls.Lease], pools: list[Pool]) -> tuple[set[str], set[str]]:
+    """Ids of SLURM card leases whose detached run is still alive (fresh heartbeat, no status), and of those not read.
+
+    One login call per cluster; a run that idles its card between bursts (a --follow scorer) otherwise reads as an
+    idle lease.
+    """
     import shlex
 
     import evaluate as ev
@@ -315,6 +323,7 @@ def slurm_live(leases: list[ls.Lease], pools: list[Pool]) -> set[str]:
         if pool is not None:
             by_pool.setdefault(pool.name, []).append(x)
     live: set[str] = set()
+    unread = {x.id for x in leases}
     for name, group in by_pool.items():
         pool = next(p for p in pools if p.name == name)
         dirs = sorted({d for x in group for d in (*x.stages, x.stage) if d})
@@ -334,7 +343,9 @@ def slurm_live(leases: list[ls.Lease], pools: list[Pool]) -> set[str]:
             if age.isdigit() and int(age) < SLURM_BEAT_S
         }
         live |= {x.id for x in group if fresh & {*x.stages, x.stage}}
-    return live
+        listed = {ln.rpartition(" ")[0] for ln in out.splitlines()}
+        unread -= {x.id for x in group if {*x.stages, x.stage} - {""} <= listed}
+    return live, unread - live
 
 
 def cmd_status(args: argparse.Namespace, pools: list[Pool]) -> None:
@@ -343,7 +354,7 @@ def cmd_status(args: argparse.Namespace, pools: list[Pool]) -> None:
     reports = probe_all(chosen)
     windows = lease_windows()
     try:
-        ended, alive = live_runs(chosen)
+        ended, alive, _ = live_runs(chosen)
         with ls.locked_state() as (leases, reservations):
             _report_released(ls.reconcile(leases, reports, **windows, alive=alive))
             for label, stages in ended.items():
@@ -485,6 +496,10 @@ def _choose(
             raise Busy(
                 f"[res] {spec} has {free_gb:.1f} GB free, under --min-free-gb {args.min_free_gb:g}; nothing claimed"
             )
+        if key in own:
+            if key not in {ls.card_key(c) for c, _ in chosen}:
+                chosen.append((card, rep))
+            continue
         if mine_already and share and taken[key].recorder != getattr(args, "recorder", False):
             # a recorder and a training run never share a card, even under one holder
             raise Busy(f"[res] {spec} runs your {'recorder' if taken[key].recorder else 'training'}; nothing claimed")
@@ -492,6 +507,14 @@ def _choose(
             if key not in {ls.card_key(c) for c, _ in chosen}:
                 chosen.append((card, rep))
             continue
+        if mine_already and key in getattr(args, "unread_cards", ()):
+            raise Unprobed(f"[res] {spec}: could not check whether your run on it still runs; nothing claimed")
+        if mine_already and getattr(args, "reuse", False):
+            raise Busy(
+                f"[res] {spec} is yours (lease {taken[key].id}), but a run of yours is on it or its memory has not"
+                " drained; --wait queues for it, --share --min-free-gb N runs beside it, and"
+                f" `--on lease:{taken[key].id}` without --wait starts at once; nothing claimed"
+            )
         if mine_already:  # never frees by waiting: say how to use it
             sys.exit(f"[res] {spec} is already yours; nothing claimed. Run on it with `--on lease:{taken[key].id}`")
         if key in taken and not (share and taken[key].open):
@@ -530,7 +553,7 @@ def claim(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple[ls.Le
 
     Args:
         args: cards, any, count, min_free_gb, pool, holder, note and for_ as `pls res claim` takes them, plus
-            optional adopt, run and wait.
+            optional adopt, run, wait and reuse (run on the holder's own lease of a named card once no run is on it).
         pools: Pools to probe.
 
     Returns:
@@ -554,6 +577,7 @@ def claim(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple[ls.Le
         except Busy as exc:
             if wait is None:
                 raise
+            probes = 0  # read again: failed probes far apart in a long wait do not add up
             if args.cards and not announced:
                 # named cards: later probes need only the pools they were found in, not every login and box
                 hosts = {spec.split(":")[0] for spec in args.cards}
@@ -604,13 +628,20 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                 raise Unprobed(f"[res] {spec}: not in this probe, which could not fully read {bad}; nothing claimed")
     windows = lease_windows()
     refused = None
+    reuse = getattr(args, "reuse", False) and not args.any  # --any never picks a card the holder leases
     try:
-        _, alive = live_runs(select_pools(pools, args.pool))
+        with ls.locked_store() as leases:
+            known = {d for x in leases for d in (*x.stages, x.stage)}
+        _, alive, unread = live_runs(select_pools(pools, args.pool))
         with ls.locked_state() as (leases, reservations):
+            # a run detached since that check was not in it: it is live
+            alive = alive | {x.id for x in leases if not {*x.stages, x.stage} <= known | {""}}
             _report_released(ls.reconcile(leases, reports, **windows, alive=alive))
             _settle(leases, reservations)
             mine = {r.id for r in reservations if r.holder == args.holder}
             by_key = ls.by_card(leases)
+            if reuse:  # the caller's own lease decides, even beside another holder's on a shared card
+                by_key |= {x.key: x for x in leases if x.holder == args.holder and not ls.is_cpu(x)}
             yielding = frozenset(k for k, x in by_key.items() if x.yield_to in mine)
             # a node run (--gpus N) may use the caller's own idle leases there, e.g. a node transferred to it
             own = frozenset(
@@ -618,6 +649,13 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                 for k, x in by_key.items()
                 if getattr(args, "one_host", False) and x.holder == args.holder and not ls.in_use(x)
             )
+            if reuse:
+                cards = {ls.card_key(c): c for c, _ in seen}
+                ours = [x for x in leases if x.key in cards and x.holder == args.holder]
+                guests = {x.key: [g for g in leases if g.key == x.key and g.holder != x.holder] for x in ours}
+                busy = {x.key for x in ours if ls.card_occupied(x, cards[x.key], alive, guests[x.key])}
+                args.unread_cards = {x.key for x in ours if x.id in unread} - busy
+                own = frozenset(x.key for x in ours) - busy - args.unread_cards
             own -= yielding
             args.reused = set()
             # cards every live lease of which runs a recorder: the only ones --share-recorders joins
@@ -653,6 +691,7 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                             "(pls res status) before you launch on it"
                         )
                         lease.previous, lease.holder, lease.yield_to = lease.holder, args.holder, ""
+                        lease.runner_pid = 0  # the old holder's run
                         lease.note, lease.run = args.note or lease.note, run or lease.run
                         now = time.time()
                         lease.created, lease.idle_since = now, 0.0
@@ -677,7 +716,8 @@ def _claim_once(args: argparse.Namespace, pools: list[Pool]) -> tuple[list[tuple
                             )
                     if res_ is not None and res_.holder == args.holder:
                         res_.used = True
-                    if runner := getattr(args, "runner_pid", 0):  # the card reads free until the run shows on it
+                    # the card reads free until the run shows on it; a live runner stays, its joiners are in `joined`
+                    if (runner := getattr(args, "runner_pid", 0)) and not ls.runner_live(lease):
                         lease.runner_pid = runner
                     new.append(lease)
                 for line in notices:

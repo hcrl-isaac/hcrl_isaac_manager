@@ -222,11 +222,11 @@ class CpuRunTest(unittest.TestCase):
         with ls.locked_store() as leases:
             leases.append(lease)
         try:
-            self.assertEqual(res.live_runs([self.pool]), ({"larg/box": set()}, {lease.id}))
+            self.assertEqual(res.live_runs([self.pool]), ({"larg/box": set()}, {lease.id}, set()))
         finally:
             proc.kill()
             proc.wait()
-        self.assertEqual(res.live_runs([self.pool]), ({"larg/box": {str(stage)}}, set()))
+        self.assertEqual(res.live_runs([self.pool]), ({"larg/box": {str(stage)}}, set(), set()))
 
     def test_stop_keeps_a_lease_that_records_no_run(self) -> None:
         c = Card("larg", "box", 0, "A40", 0, 46000, 0, uuid="GPU-0")

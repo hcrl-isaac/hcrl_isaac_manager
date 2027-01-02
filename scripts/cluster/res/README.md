@@ -54,7 +54,9 @@ pls res claim box1:0 --share --min-free-gb 10 --holder "<holder>"      # a small
   overrides), and a second batch on that lease is refused. Such a lease never lapses as idle while the batch runs
   (its worker may be waiting for a launch slot); a worker that stops takes its card off the batch. A claim on a card
   that is already yours refuses and names the lease only as `--on lease:<id>`, so it can never be read as a new
-  claim: claims are not shared.
+  claim: claims are not shared. `pls run --on <card>` does run on your own lease of a card, once no run of yours is on
+  it (staging and booting count) and its memory has drained. Until then it refuses, `--wait` queues, and
+  `--share --min-free-gb N` runs beside. `--on lease:<id>` starts beside the lease's run unless `--wait` is given.
 - A `--jobs` batch reads its job file again before each pick, so editing the file reorders, adds or drops jobs not
   yet started (write the new list to another file and `mv` it over the old one, so no pick reads half a save). `touch <out>/DRAIN` stops new picks while running jobs finish (one lease id per line drains only those
   cards), so a higher-priority run can take cards as jobs end; a rerun refuses until DRAIN is removed.
