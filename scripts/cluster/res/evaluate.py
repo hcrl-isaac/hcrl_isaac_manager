@@ -27,7 +27,7 @@ import threading
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -37,6 +37,7 @@ import detach
 import follow
 import leases as ls
 import physics_guard
+import prune
 from inventory import (
     MANAGER_DIR,
     RES_DIR,
@@ -194,11 +195,11 @@ def local_workspace() -> str:
     return str(Path(out).parent) if out else str(MANAGER_DIR)
 
 
-def own_lease(on: str, holder: str) -> str:
-    """The id of ``holder``'s lease on the card ``on`` names (``host:gpu`` or ``host:job:gpu``), else ""."""
+def own_card(on: str, holder: str) -> str:
+    """``on`` with the job of ``holder``'s lease filled in, since ``host:gpu`` may match a card in each of two jobs."""
     parts = on.split(":")
     if len(parts) not in (2, 3) or not parts[-1].isdigit():
-        return ""
+        return on
     card, job = f"{parts[0]}:{parts[-1]}", parts[1] if len(parts) == 3 else ""
     with ls.locked_store() as leases:
         # a SLURM lease records its card as a label, `host:gpu (job J)`
@@ -207,7 +208,7 @@ def own_lease(on: str, holder: str) -> str:
             for x in leases
             if x.holder == holder and x.card.split(" ")[0] == card and not x.cpus and (not job or x.job == job)
         ]
-    return mine[0].id if len(mine) == 1 else ""
+    return f"{parts[0]}:{mine[0].job}:{parts[-1]}" if len(mine) == 1 and mine[0].job else on
 
 
 def make_target(pool: Pool, host: str, gpu: int, job: str = "", uuid: str = "") -> Target:
@@ -355,6 +356,8 @@ def check_free_disk(t: Target, pool: Pool) -> None:
         )
     free = int(out) / 1024**2
     if free < need:
+        if t.kind == "ssh":  # a full box would otherwise never be pruned: no launch gets as far as staging
+            prune_ssh_runs(t, force=True)
         sys.exit(
             f"[res] {t.host} has {free:.1f} GB free under {t.scratch}, below the pool's min_free_disk_gb {need:.10g}: nothing staged"
         )
@@ -1377,6 +1380,35 @@ exit "$rc"
 """
 
 
+def prune_ssh_runs(t: Target, force: bool = False) -> None:
+    """Start prune.py detached on an ssh box, so a launch never waits on it; a failure to start it is no error.
+
+    One prune runs at a time, at most once a day; its log is ``<scratch>/res-eval/.prune.log``.
+
+    Args:
+        t: The ssh target.
+        force: Prune even if the last one was within a day.
+    """
+    try:
+        with ls.locked_store() as leases:
+            leased = {os.path.basename(d) for lease in leases for d in (*lease.stages, lease.stage) if d}
+    except ls.LeaseStoreError as exc:
+        print(f"[res] not pruning {t.host}'s finished runs: {exc}", file=sys.stderr)
+        return
+    q = shlex.quote
+    root = f"{t.scratch}/res-eval"
+    argv = ["python3", "-c", Path(prune.__file__).read_text(), root, "--leased", ",".join(sorted(leased))]
+    argv += ["--force"] if force else []
+    start = f"nohup setsid nice flock -n {q(root + '/.prune.lock')} {shlex.join(argv)}"
+    cmd = f"if [ -d {q(root)} ]; then {start} >> {q(root + '/.prune.log')} 2>&1 < /dev/null & fi"
+    if subprocess.run([SSH, *t.ssh_opts, t.ssh, cmd], capture_output=True).returncode == 0 and force:
+        print(
+            f"[res] started a background prune of runs finished over {prune.KEEP_DAYS} days ago on {t.host}, unless its"
+            f" ~/{prune.KEEP_HOSTS} lists it (log: {root}/.prune.log); check its free disk again in a few minutes",
+            file=sys.stderr,
+        )
+
+
 STAGE_KEEP_DAYS = 7  # a finished or dead SLURM stage (log, status) is kept this long
 
 
@@ -1424,10 +1456,12 @@ class Stage:
         return self._ssh(cmd).returncode
 
     def make(self) -> None:
-        """Create the stage dir (0700); on SLURM, first prune earlier detached stages."""
+        """Create the stage dir (0700), pruning earlier stages: first on SLURM, in the background on an ssh box."""
         q = shlex.quote
         if self.t.kind == "slurm":
             self.sh(_prune_stages(f"{self.t.scratch}/res-eval"))
+        elif self.t.kind == "ssh":
+            prune_ssh_runs(self.t)
         if self.sh(f"mkdir -p -m 700 {q(self.dir)} && mkdir -p {q(self.dir)}/ckpt {q(self.dir)}/resources") != 0:
             sys.exit(f"[res] cannot create {self.dir} on {self.t.host}")
 
@@ -1488,6 +1522,11 @@ class Stage:
             return dest
         return self.put(src, f"ckpt/{name}/{os.path.basename(src)}")
 
+    def _reuse(self, snap: str) -> bool:
+        """True when the snapshot is on the target whole; marks it used now."""
+        mark = shlex.quote(f"{snap}/.complete")
+        return self._ssh(f"[ -f {mark} ] && touch {mark}").returncode == 0
+
     def snapshot(self, repo: str, src: str, outputs: bool = True) -> tuple[str, str]:
         """Bring one repo to an ssh target as a read-only ``<scratch>/res-eval/code/<repo>-<fingerprint>``.
 
@@ -1518,9 +1557,10 @@ class Stage:
                 steps.append(f"mkdir -p {target} && {{ [ -e {path}/{d} ] || ln -s {target} {path}/{d}; }} &&")
             return " ".join(steps)
 
-        if self._ssh(f"[ -f {q(snap)}/.complete ]").returncode == 0 and not outputs:
+        reused = self._reuse(snap)
+        if reused and not outputs:
             return snap, line
-        if self._ssh(f"[ -f {q(snap)}/.complete ]").returncode == 0:
+        if reused:
             # a snapshot made before these links existed gets them now
             missing = " || ".join(f"[ ! -e {q(snap)}/{d} ]" for d in SNAPSHOT_RW_DIRS)
             add = f"chmod u+w {q(snap)} && {rw(q(snap))} chmod a-w {q(snap)}"
@@ -1566,7 +1606,7 @@ class Stage:
         # code_fingerprint of a clean checkout: its HEAD tree and an empty status
         fp = hashlib.sha256(_git(src, "rev-parse", "HEAD^{tree}").strip() + b"\0").hexdigest()[:12]
         snap = f"{self.t.scratch}/res-eval/code/{repo}-{fp}"
-        if self._ssh(f"[ -f {shlex.quote(snap)}/.complete ]").returncode == 0:
+        if self._reuse(snap):
             return snap, f"{repo} {src} {_head(src)[:12]} dirty=0 -> {snap}"
         with clean_head(src) as head:
             pointers = lfs_pointers(head)
@@ -2245,6 +2285,14 @@ def _set_joined(lease_ids: list[str], add: bool) -> None:
                 lease.joined = [p for p in lease.joined if p != pid and ls.pls_run_live(p)] + ([pid] if add else [])
 
 
+def _clear_runner(lease_ids: Collection[str]) -> None:
+    """Take this `pls run` off the leases as the process whose run is on their cards."""
+    with ls.locked_store() as leases:
+        for lease in leases:
+            if lease.id in lease_ids and lease.runner_pid == os.getpid():
+                lease.runner_pid = 0
+
+
 def _record_stage(lease_id: str, stage_dir: str, note: str = "") -> None:
     """Note the detached run's stage on its lease, beside any earlier ones, so `pls run --stop <lease>` finds them all.
 
@@ -2613,9 +2661,10 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 " --pool, lease:<id>, --gpus, --tree, --wait or --min-free-gb"
             )
         refuse_device(run_args)  # before anything is claimed
-    if args.on and args.gpus == 1 and not args.cpus and (own := own_lease(resolve_on(args.on, pools), args.holder)):
-        print(f"[res] {args.on} is already yours: running on its lease {own}", file=sys.stderr)
-        args.lease, args.on = own, None
+    if args.lease and args.wait is not None:  # wait for its card as for a named one
+        _, host, gpu, job, _ = _lease_card(args.lease, args.holder, pools)
+        if gpu >= 0:
+            args.lease, args.on = None, ":".join([host, *([job] if job else []), str(gpu)])
     taken, job, uuid, extra, reused = None, "", "", [], set()
     model = ""  # the claimed card's, for the render check
     if args.cpus:
@@ -2632,6 +2681,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
         if args.pool and named and not any(p.kind in SUPPORTED for p in named):
             make_target(named[0], "", 0)  # exits with the per-backend hint
         on = resolve_on(args.on, pools) if args.on else ""
+        on = own_card(on, args.holder) if args.gpus == 1 else on
         # a cluster job's cards only when named: --any stays on the boxes unless --pool picks a cluster
         usable = [p for p in pools if p.kind in SUPPORTED and (p.kind != "slurm" or on or p in named)]
         ns = argparse.Namespace(
@@ -2650,6 +2700,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             note=args.note or f"pls run {os.path.basename(script)}",
             for_=0.0,
             wait=args.wait,
+            reuse=args.gpus == 1,
             runner_pid=os.getpid(),
         )
         claimed = claim(ns, usable)[0]
@@ -2821,6 +2872,9 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             note = launch_note(args.note, local_file, run_args)
             for lease_id in (held, *(x.id for x in extra)):  # every card's lease names the run's stage
                 _record_stage(lease_id, stage.dir, note)
+            # from here the stage says whether the run lives: this process may watch on after the run is stopped
+            _set_joined(joins, add=False)
+            _clear_runner([held, *(x.id for x in extra)])
             _print_detached(stage, held, args.holder)
             rc = 0
             if not args.cmd and os.path.basename(script) == "train.py" and not getattr(args, "no_watch", False):
@@ -2853,7 +2907,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
             staging.stop()
         for sig, old in handlers.items():
             signal.signal(sig, old)
-        _set_joined(joins, add=False)  # a detached run's recorded stage keeps the lease from here
+        _set_joined(joins, add=False)
         if detached:  # the run owns its stage and lease now
             sys.exit(rc)
         gone = True
@@ -2876,10 +2930,7 @@ def cmd_eval(args: argparse.Namespace, pools: list[Pool], claim: Callable) -> No
                 file=sys.stderr,
             )
         if reused and gone:  # the reused leases stay held, free for the holder's next run
-            with ls.locked_store() as leases:
-                for x in leases:
-                    if x.id in reused:
-                        x.runner_pid = 0
+            _clear_runner(reused)
     sys.exit(rc)
 
 
@@ -2949,7 +3000,8 @@ def parser() -> argparse.ArgumentParser:
         nargs="?",
         const=0.0,
         type=_duration,
-        help="when the card (or every --any match) is taken, wait for one to free (optionally at most this long)",
+        help="when the card (or every --any match) is taken, even by your own run, wait for one to free (optionally at"
+        " most this long)",
     )
     ev.add_argument("--note", default="", help="lease note")
     ev.add_argument(

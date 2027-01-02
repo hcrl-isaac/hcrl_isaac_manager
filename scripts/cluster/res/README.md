@@ -54,7 +54,9 @@ pls res claim box1:0 --share --min-free-gb 10 --holder "<holder>"      # a small
   overrides), and a second batch on that lease is refused. Such a lease never lapses as idle while the batch runs
   (its worker may be waiting for a launch slot); a worker that stops takes its card off the batch. A claim on a card
   that is already yours refuses and names the lease only as `--on lease:<id>`, so it can never be read as a new
-  claim: claims are not shared.
+  claim: claims are not shared. `pls run --on <card>` does run on your own lease of a card, once no run of yours is on
+  it (staging and booting count) and its memory has drained. Until then it refuses, `--wait` queues, and
+  `--share --min-free-gb N` runs beside. `--on lease:<id>` starts beside the lease's run unless `--wait` is given.
 - A `--jobs` batch reads its job file again before each pick, so editing the file reorders, adds or drops jobs not
   yet started (write the new list to another file and `mv` it over the old one, so no pick reads half a save). `touch <out>/DRAIN` stops new picks while running jobs finish (one lease id per line drains only those
   cards), so a higher-priority run can take cards as jobs end; a rerun refuses until DRAIN is removed.
@@ -302,7 +304,17 @@ pls run --on any --holder "<holder>" --cmd -- nvidia-smi                        
   train.py (its watch judges its end) and video_recorder.py (the line is a failed worker's, which it retries).
 - Everything goes to `<stage>/log`, which starts with a MANIFEST of each repo's commit and dirty count. The stage is
   removed after success; a failed run keeps its log, MANIFEST and run.sh (its checkpoints and credentials are always
-  removed). A lease the run took is released whatever happens. Old snapshots are not pruned yet.
+  removed). A lease the run took is released whatever happens.
+- Staging on an ssh box also starts `prune.py` there in the background, at most once a day. A claim or launch refused
+  by `min_free_disk_gb` starts it at once, and an `--any` that passes over a full box starts it there within that
+  limit. A run is finished when no lease or process names it and nothing in its stage or work dir changed for 7 days.
+  Its stage goes (log included), and so do the `model_<it>.pt` files it downloaded from W&B into `logs/**/models/`.
+  The rest of its work dir stays until someone deletes it: its own checkpoints, which may not be in W&B, its results
+  and its logs. Snapshots that no other run uses go once unused for 7 days (reuse counts). `cache`, `artifacts`,
+  `venvs` and any other name under `res-eval/` stay. A file or dir there that it cannot read may name a snapshot, so
+  every snapshot stays until that is fixed. Log: `<scratch>/res-eval/.prune.log`.
+  To turn pruning off for a box, add its short hostname on a line of `~/.pls-no-prune` in your home there: nothing on
+  it is deleted, whichever checkout launches. Boxes that share a home share the file.
 - `--cpus N` runs on N cores of an ssh box and leases no card, for a job that needs no GPU (`--on <host>`):
   `pls run --on <host> --cpus 24 --root <root> --detach --cmd -- python -m holosoma_retargeting ...`.
   The run sees no CUDA device (`CUDA_VISIBLE_DEVICES=""`), is pinned with `taskset` to the highest-numbered cores
